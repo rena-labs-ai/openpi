@@ -43,3 +43,17 @@ def test_stepped_episodes_reads_each_episodes_actions(tmp_path):
             tmp_path / f"data/chunk-000/episode_{i:06d}.parquet"
         )
     assert rena_stepped.stepped_episodes(tmp_path) == {1}
+
+
+def test_smoothing_passes_a_curve_and_takes_out_jitter_in_time():
+    t = np.linspace(0, 2, 100)
+    curve = np.concatenate([np.repeat((t**2)[:, None], 6, axis=1), (t > 1)[:, None].astype(float)], axis=1)
+    np.testing.assert_allclose(rena_stepped.smooth(curve), curve, atol=1e-9)  # a parabola is its own fit
+    rng = np.random.default_rng(0)
+    late = np.clip(t + rng.uniform(-0.01, 0.01, len(t)), 0, None)  # each frame's command from a shifted moment
+    jittered = curve.copy()
+    jittered[:, :6] = (late**2)[:, None]
+    out = rena_stepped.smooth(jittered)
+    err = lambda x: np.abs(np.diff(x[:, 0]) - np.diff(curve[:, 0]))[10:-10].mean()
+    assert err(out) < err(jittered) / 2
+    np.testing.assert_array_equal(out[:, 6], jittered[:, 6])
