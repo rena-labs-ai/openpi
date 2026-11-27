@@ -6,8 +6,8 @@ Pi0.decode_text) and, as a control, its answer to "detect <target>" on each came
 
 DIR holds trials.jsonl (one trial per line: its record, prompt target, outcome, policy and label {camera: [x0, y0, x1,
 y1] fractions}) and the records/ it names: the eval server's recorded requests, whose inputs/* are the request as sent.
-Writes OUT/<checkpoint>.json with every trial's boxes and IoUs, and OUT/<checkpoint>_<outcome>.png sheets of the
-checkpoint's own trials: the label in green, the annotation's box in red, detect's in blue.
+Writes OUT/<checkpoint>.json with every trial's boxes and IoUs, each trial drawn in OUT/<checkpoint>/ (the label in
+green, the annotation's box in red, detect's in blue), and OUT/<checkpoint>_<outcome>.png sheets of its own trials.
 """
 
 import json
@@ -49,7 +49,7 @@ def fractions(bins: list[int], size: tuple[int, int]) -> list[float]:
 
 
 def iou(a: list[float] | None, b: list[float] | None) -> float:
-    if a is None or b is None:
+    if a is None or b is None or a[2] <= a[0] or a[3] <= a[1]:  # an inverted box is a miss
         return 0.0
     ix = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
     iy = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
@@ -81,7 +81,8 @@ def sheet(trial: dict, frames: dict, boxes: dict[str, dict]) -> Image.Image:
         w, h = image.size
         for box, colour in ((trial["label"].get(cam), (0, 255, 0)), *((b.get(cam), c) for b, c in boxes.values())):
             if box:
-                d.rectangle([box[0] * w, box[1] * h, box[2] * w, box[3] * h], outline=colour, width=4)
+                xs, ys = sorted((box[0] * w, box[2] * w)), sorted((box[1] * h, box[3] * h))
+                d.rectangle([xs[0], ys[0], xs[1], ys[1]], outline=colour, width=4)
         tiles.append(image.resize((round(240 * w / h), 240)))
     out = Image.new("RGB", (sum(t.width for t in tiles), 256), "black")
     x = 0
@@ -166,23 +167,24 @@ def main(
     name = f"{checkpoint.parent.name}_{checkpoint.name}"
     (out / f"{name}.json").write_text(json.dumps(rows, indent=1))
     policy = checkpoint.parent.name
+    tiles = [
+        sheet(
+            r,
+            frames[k],
+            {"annotation": (r["annotation_boxes"], (255, 0, 0)), "detect": (r["detect_boxes"], (0, 128, 255))},
+        )
+        for k, r in enumerate(rows)
+    ]
+    (out / name).mkdir(exist_ok=True)
+    for r, tile in zip(rows, tiles, strict=True):
+        r["image"] = f"{name}/{r['block'].replace('/', '_')}_{r['trial']}_{r['policy'].split('/')[0]}.jpg"
+        tile.save(out / r["image"], quality=85)
+    (out / f"{name}.json").write_text(json.dumps(rows, indent=1))
     own = [k for k, r in enumerate(rows) if r["policy"].split("/")[0] == policy]
     for outcome in sorted({rows[k]["outcome"] for k in own}):
-        picked = [k for k in own if rows[k]["outcome"] == outcome]
-        tiles = [
-            sheet(
-                rows[k],
-                frames[k],
-                {
-                    "annotation": (rows[k]["annotation_boxes"], (255, 0, 0)),
-                    "detect": (rows[k]["detect_boxes"], (0, 128, 255)),
-                },
-            )
-            for k in picked
-        ]
-        width = max(t.width for t in tiles)
-        page = Image.new("RGB", (width, 256 * len(tiles)), "white")
-        for j, t in enumerate(tiles):
+        picked = [tiles[k] for k in own if rows[k]["outcome"] == outcome]
+        page = Image.new("RGB", (max(t.width for t in picked), 256 * len(picked)), "white")
+        for j, t in enumerate(picked):
             page.paste(t, (0, 256 * j))
         page.save(out / f"{name}_{outcome.replace(' ', '_')}.png")
     print(f"{len(rows)} trials scored, {len(own)} of them {policy}'s -> {out}")
