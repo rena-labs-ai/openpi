@@ -286,3 +286,13 @@ def test_decoded_points_are_the_decoded_locs_in_pairs_written_until_the_first_no
     assert bins.shape == (2, 3, 2)
     np.testing.assert_array_equal(bins.reshape(2, 6), np.asarray(model.decode_locs(obs, n=6)))
     assert (np.diff(written.astype(int), axis=1) <= 0).all()
+
+
+def test_decoded_text_starts_with_the_decoded_locs_wherever_the_backbone_prefers_a_loc(ki):
+    _, model, obs = ki
+    text = np.asarray(model.decode_text(obs, max_tokens=3))
+    locs = np.asarray(model.decode_locs(obs, n=3)) + LOC0
+    assert text.shape == (2, 3)
+    first_is_loc = (text[:, 0] >= LOC0) & (text[:, 0] < LOC0 + 1024)
+    np.testing.assert_array_equal(text[first_is_loc, 0], locs[first_is_loc, 0])
+    assert (text[~first_is_loc, 0] != locs[~first_is_loc, 0]).all()

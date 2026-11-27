@@ -298,19 +298,19 @@ class Pi0(_model.BaseModel):
         stage_logits = self._stage_logits_from_prefix(prefix_out, prefix_mask, n_img_tokens)
         return flow_loss, stage_logits
 
-    def _greedy_locs(self, observation: _model.Observation, n: int) -> tuple[at.Array, at.Array]:
+    def _greedy(self, observation: _model.Observation, n: int, *, locs_only: bool) -> tuple[at.Array, at.Array]:
         """n tokens after the prompt, one backbone pass per token over [images | prompt | the tokens so far], each the
-        likeliest <loc>: its bins [b, n] 0-1023, and whether the likeliest token over the whole vocabulary was a <loc>
-        too [b, n]."""
+        likeliest token (the likeliest <loc> with locs_only): their ids [b, n], and whether the likeliest token over the
+        whole vocabulary was a <loc> [b, n]."""
         observation = _model.preprocess_observation(None, observation, train=False)
         prefix_tokens, prefix_mask, prefix_ar_mask, n_img_tokens = self.embed_prefix(observation)
         b, n_prefix = prefix_tokens.shape[:2]
         last_prompt = n_img_tokens + jnp.sum(observation.tokenized_prompt_mask, axis=1) - 1
-        bins = jnp.zeros((b, n), jnp.int32)
+        tokens = jnp.full((b, n), LOC0, jnp.int32)
         is_loc = jnp.zeros((b, n), jnp.bool_)
         for i in range(n):
             input_mask, attn_mask = ki_masks(prefix_mask, prefix_ar_mask, jnp.broadcast_to(jnp.arange(n) < i, (b, n)))
-            targets = self.PaliGemma.llm(bins + LOC0, method="embed")
+            targets = self.PaliGemma.llm(tokens, method="embed")
             (out, _), _ = self.PaliGemma.llm(
                 [jnp.concatenate([prefix_tokens, targets], axis=1), None],
                 mask=attn_mask,
@@ -318,20 +318,26 @@ class Pi0(_model.BaseModel):
             )
             logits = self.PaliGemma.llm(target_predictors(out, last_prompt, n_prefix)[:, i : i + 1], method="deembed")
             best = jnp.argmax(logits[:, 0], axis=-1)
-            bins = bins.at[:, i].set(jnp.argmax(logits[:, 0, LOC0 : LOC0 + 1024], axis=-1))
+            loc = LOC0 + jnp.argmax(logits[:, 0, LOC0 : LOC0 + 1024], axis=-1)
+            tokens = tokens.at[:, i].set(loc if locs_only else best)
             is_loc = is_loc.at[:, i].set((best >= LOC0) & (best < LOC0 + 1024))
-        return bins, is_loc
+        return tokens, is_loc
+
+    def decode_text(self, observation: _model.Observation, max_tokens: int = 32) -> at.Int[at.Array, "b n"]:
+        """The backbone's greedy answer after the prompt, max_tokens token ids [b, n] to detokenize up to its end."""
+        return self._greedy(observation, max_tokens, locs_only=False)[0]
 
     def decode_locs(self, observation: _model.Observation, n: int = 4) -> at.Int[at.Array, "b n"]:
         """The backbone's greedy pick of n <loc> tokens after the prompt, as bins 0-1023 (y0 x0 y1 x1 for a box)."""
-        return self._greedy_locs(observation, n)[0]
+        return self._greedy(observation, n, locs_only=True)[0] - LOC0
 
     def decode_points(
         self, observation: _model.Observation, max_points: int = 8
     ) -> tuple[at.Int[at.Array, "b p 2"], at.Bool[at.Array, "b p"]]:
         """Up to max_points (y, x) points after the prompt, as RoboPoint's answers are written, decoded greedily until
         the backbone first prefers a token that is not a <loc>: their bins [b, p, 2] and which were written [b, p]."""
-        bins, is_loc = self._greedy_locs(observation, 2 * max_points)
+        tokens, is_loc = self._greedy(observation, 2 * max_points, locs_only=True)
+        bins = tokens - LOC0
         written = jnp.cumprod(is_loc, axis=1).astype(jnp.bool_)
         return bins.reshape(-1, max_points, 2), written.reshape(-1, max_points, 2).all(-1)
 
