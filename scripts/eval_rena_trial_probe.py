@@ -1,13 +1,16 @@
 """Where a rena checkpoint thinks an eval trial's target is, on the raw frames the policy acted on, against a label box
 per camera: the annotation it writes for the trial's own prompt without the state (the robot frames' language target,
-Pi0.decode_text) and, as a control, its answer to "detect <target>" on each camera alone (Pi0.decode_locs).
+Pi0.decode_text) and, as a control, its answer to "detect <target>" on each camera alone (Pi0.decode_locs). Where the
+annotation's subtask names an object, that object is detected too, on each camera the annotation boxed, to tell whether
+the annotation's boxes follow the prompt's target or its own subtask's.
 
     uv run scripts/eval_rena_trial_probe.py --config-name pi05_rena_tor_cotrain --checkpoint CKPT --trials DIR --out OUT
 
 DIR holds trials.jsonl (one trial per line: its record, prompt target, outcome, policy and label {camera: [x0, y0, x1,
 y1] fractions}) and the records/ it names: the eval server's recorded requests, whose inputs/* are the request as sent.
 Writes OUT/<checkpoint>.json with every trial's boxes and IoUs, each trial drawn in OUT/<checkpoint>/ (the label in
-green, the annotation's box in red, detect's in blue), and OUT/<checkpoint>_<outcome>.png sheets of its own trials.
+green, the annotation's boxes in red, detect's in blue, the subtask object's in yellow), and
+OUT/<checkpoint>_<outcome>.png sheets of its own trials.
 """
 
 import json
@@ -32,6 +35,7 @@ import openpi.transforms as _transforms
 
 NAMES = dict(CAMS)  # "Right" -> "image_0"
 VIEW = re.compile(r"(Right|Left|Wrist): ((?:<loc\d{4}>){4})")
+SUBTASK = re.compile(r"; pick up the ([^;]+)")
 
 
 def fractions(bins: list[int], size: tuple[int, int]) -> list[float]:
@@ -101,7 +105,7 @@ def main(
     trials: pathlib.Path,
     out: pathlib.Path,
     batch_size: int = 8,
-    max_tokens: int = 24,
+    max_tokens: int = 48,
 ) -> None:
     config = _config.get_config(config_name)
     data_config = config.data.create(config.assets_dirs, config.model)
@@ -145,23 +149,36 @@ def main(
                 for name, locs in VIEW.findall(r["annotation"])
             }
 
-    # detect, each labelled camera on its own, as the vision-language data asks it
-    queries = [(k, cam) for k, r in enumerate(rows) for cam in r["label"]]
-    samples = [
-        vl_inputs({"image": frames[k][cam], "prompt": f"detect {rows[k]['target']}", "annotation": ""})
-        for k, cam in queries
-    ]
+    # detect, as the vision-language data asks it: the prompt's target on each labelled camera, and the object the
+    # annotation's subtask names on each camera the annotation boxed
     for r in rows:
-        r["detect_boxes"] = {}
+        m = SUBTASK.search(r["annotation"])
+        r["subtask_object"] = m.group(1).strip() if m else None
+        r["detect_boxes"], r["subtask_detect_boxes"] = {}, {}
+    queries = [(k, cam, "detect_boxes", r["target"]) for k, r in enumerate(rows) for cam in r["label"]]
+    queries += [
+        (k, cam, "subtask_detect_boxes", r["subtask_object"])
+        for k, r in enumerate(rows)
+        if r["subtask_object"]
+        for cam in r["annotation_boxes"]
+    ]
+    samples = [
+        vl_inputs({"image": frames[k][cam], "prompt": f"detect {what}", "annotation": ""})
+        for k, cam, _, what in queries
+    ]
     for s, batch in batches(samples, batch_size):
         bins = np.asarray(decode_locs(_model.Observation.from_dict(batch)))
-        for i, (k, cam) in enumerate(queries[s : s + batch_size]):
-            rows[k]["detect_boxes"][cam] = fractions([int(b) for b in bins[i]], sizes[k][cam])
+        for i, (k, cam, key, _) in enumerate(queries[s : s + batch_size]):
+            rows[k][key][cam] = fractions([int(b) for b in bins[i]], sizes[k][cam])
 
     for r in rows:
         r["iou"] = {
             kind: {cam: iou(r[f"{kind}_boxes"].get(cam), box) for cam, box in r["label"].items()}
             for kind in ("annotation", "detect")
+        }
+        # where the annotation's boxes sit: on the model's own detection of the subtask's object, or not
+        r["iou"]["annotation_vs_subtask_detect"] = {
+            cam: iou(box, r["subtask_detect_boxes"].get(cam)) for cam, box in r["annotation_boxes"].items()
         }
     out.mkdir(parents=True, exist_ok=True)
     name = f"{checkpoint.parent.name}_{checkpoint.name}"
@@ -171,7 +188,11 @@ def main(
         sheet(
             r,
             frames[k],
-            {"annotation": (r["annotation_boxes"], (255, 0, 0)), "detect": (r["detect_boxes"], (0, 128, 255))},
+            {
+                "annotation": (r["annotation_boxes"], (255, 0, 0)),
+                "detect": (r["detect_boxes"], (0, 128, 255)),
+                "subtask": (r["subtask_detect_boxes"], (255, 220, 0)),
+            },
         )
         for k, r in enumerate(rows)
     ]
