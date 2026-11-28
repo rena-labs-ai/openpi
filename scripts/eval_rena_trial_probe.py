@@ -2,7 +2,8 @@
 per camera: the annotation it writes for the trial's own prompt without the state (the robot frames' language target,
 Pi0.decode_text) and, as a control, its answer to "detect <target>" on each camera alone (Pi0.decode_locs). Where the
 annotation's subtask names an object, that object is detected too, on each camera the annotation boxed, to tell whether
-the annotation's boxes follow the prompt's target or its own subtask's.
+the annotation's boxes follow the prompt's target or its own subtask's. With --names (a JSON {block: {"name": ...}}),
+each block's prompt and detect query name its target by that name instead.
 
     uv run scripts/eval_rena_trial_probe.py --config-name pi05_rena_tor_cotrain --checkpoint CKPT --trials DIR --out OUT
 
@@ -106,6 +107,7 @@ def main(
     out: pathlib.Path,
     batch_size: int = 8,
     max_tokens: int = 48,
+    names: pathlib.Path | None = None,
 ) -> None:
     config = _config.get_config(config_name)
     data_config = config.data.create(config.assets_dirs, config.model)
@@ -126,10 +128,14 @@ def main(
 
     rows = [json.loads(line) for line in (trials / "trials.jsonl").read_text().splitlines()]
     rows = [r for r in rows if r["record"] and r["label"]]
+    named = json.loads(names.read_text()) if names else {}
     frames, sizes = [], []
     for r in rows:
         req = request(trials / "records" / r["record"])
         r["prompt"] = req["prompt"]
+        if r["block"] in named:  # the block's target by a specific name instead of the eval's generic one
+            r["target"] = named[r["block"]]["name"]
+            r["prompt"] = f"pick {r['target']}"
         frames.append({cam: req[f"observation.images.{cam}"] for _, cam in CAMS})
         sizes.append({cam: (im.shape[1], im.shape[0]) for cam, im in frames[-1].items()})
 
@@ -139,7 +145,10 @@ def main(
     decode_locs = nnx_utils.module_jit(model.decode_locs)
 
     # the annotation, as the robot frames' targets were learnt: the prompt without the state
-    samples = [robot_inputs({**request(trials / "records" / r["record"]), "drop_state": True}) for r in rows]
+    samples = [
+        robot_inputs({**request(trials / "records" / r["record"]), "prompt": r["prompt"], "drop_state": True})
+        for r in rows
+    ]
     for s, batch in batches(samples, batch_size):
         tokens = np.asarray(decode_text(_model.Observation.from_dict(batch), max_tokens=max_tokens))
         for i, r in enumerate(rows[s : s + batch_size]):
