@@ -264,6 +264,13 @@ def detect_step(state: training_utils.TrainState, batch: dict, rng: at.KeyArrayL
     return _pi0.target_ce(nll, observation.target_mask), model.decode_locs(observation)
 
 
+def language_step(state: training_utils.TrainState, batch: dict, rng: at.KeyArrayLike) -> at.Array:
+    """A vision-language batch's target cross-entropy."""
+    observation = _model.Observation.from_dict(batch)
+    _, nll, _ = saved_model(state).compute_target_loss(rng, observation, batch["actions"], train=False)
+    return _pi0.target_ce(nll, observation.target_mask)
+
+
 def detect_scores(
     detect: _holdout.Detect, pdetect_step, state: training_utils.TrainState, data_sharding, mesh, prefix: str
 ) -> tuple[dict[str, float], list[wandb.Image]]:
@@ -390,7 +397,7 @@ def main(config: _config.TrainConfig):
         out_shardings=(train_state_sharding, replicated_sharding),
         donate_argnums=(1,),
     )
-    holdouts, detects = {}, {}
+    holdouts, detects, languages = {}, {}, {}
     if config.holdout_interval:
         splits = ("holdout", "site") if getattr(config.data, "site_holdout", ()) else ("holdout",)
         for split in splits:
@@ -417,6 +424,20 @@ def main(config: _config.TrainConfig):
             detects[name.split("/")[-1]] = detect
             logging.info(f"{name}: {len(detect.want)} detect frames, scored every {config.holdout_interval} steps")
         pdetect_step = jax.jit(detect_step)
+        for name in config.language_holdouts:
+            batches = _holdout.load_language(
+                name,
+                data_loader.data_config(),
+                config.model.action_horizon,
+                batch_size=config.batch_size,
+                max_frames=config.holdout_frames,
+            )
+            if not batches:
+                logging.warning(f"{name}: fewer frames than one batch of {config.batch_size}, not scored")
+                continue
+            languages[name.removeprefix("vl/").replace("/", "_")] = batches
+            logging.info(f"{name}: {len(batches) * config.batch_size} frames' targets scored")
+        planguage_step = jax.jit(language_step)
     lr_schedule = config.lr_schedule.create()
 
     start_step = int(train_state.step)
@@ -447,7 +468,9 @@ def main(config: _config.TrainConfig):
             pbar.write(f"Step {step}: {info_str}")
             wandb.log(reduced_info, step=step)
             infos = []
-        if (holdouts or detects) and (step % config.holdout_interval == 0 or step == config.num_train_steps - 1):
+        if (holdouts or detects or languages) and (
+            step % config.holdout_interval == 0 or step == config.num_train_steps - 1
+        ):
             scoring_start = time.monotonic()
             scores = {}
             by_step = {}
@@ -463,6 +486,14 @@ def main(config: _config.TrainConfig):
                 got, drawn = detect_scores(detect, pdetect_step, train_state, data_sharding, mesh, name)
                 scores |= got
                 wandb.log({f"{name}/boxes": drawn}, step=step)
+            for name, batches in languages.items():
+                ces = []
+                for b in batches:
+                    with sharding.set_mesh(mesh):
+                        ces.append(
+                            float(planguage_step(train_state, jax.device_put(b, data_sharding), jax.random.key(0)))
+                        )
+                scores[f"{name}/target_ce"] = float(np.mean(ces))
             pbar.write(f"Step {step}: " + ", ".join(f"{k}={v:.4f}" for k, v in scores.items()))
             wandb.log(scores, step=step)
             interval_start += time.monotonic() - scoring_start  # not training time

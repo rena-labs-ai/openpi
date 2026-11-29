@@ -243,6 +243,19 @@ def load_detect(name: str, data_config: _config.DataConfig, action_horizon: int,
     return Detect(batches, want, [s["prompt"] for s in raw.samples[:n]])
 
 
+def load_language(
+    name: str, data_config: _config.DataConfig, action_horizon: int, *, batch_size: int, max_frames: int
+) -> list[dict]:
+    """Evenly spread frames of a vision-language dataset, at most max_frames, in whole batches of model inputs; none
+    when it has fewer frames than a batch."""
+    dataset = _data_loader.vl_dataset(name, data_config, action_horizon)
+    n = min(len(dataset), max_frames)
+    n -= n % batch_size
+    picks = np.linspace(0, len(dataset) - 1, n).round().astype(int)
+    samples = [dataset[int(i)] for i in picks]
+    return [jax.tree.map(lambda *x: np.stack(x), *samples[s : s + batch_size]) for s in range(0, n, batch_size)]
+
+
 def box_iou(a: np.ndarray, b: np.ndarray) -> np.ndarray:
     """[n] intersection over union of boxes [n, 4] given as y0 x0 y1 x1; 0 for a box with no area."""
     y0, x0 = np.maximum(a[:, 0], b[:, 0]), np.maximum(a[:, 1], b[:, 1])
