@@ -677,6 +677,9 @@ class TrainConfig:
     # Vision-language datasets of "detect <name>" frames scored with the holdout: the target's cross-entropy and the
     # greedily decoded box against the target's (training.holdout.Detect).
     detect_holdouts: Sequence[str] = ()
+    # Vision-language datasets whose targets' cross-entropy alone is scored with the holdout, at most holdout_frames of
+    # each (training.holdout.load_language), such as the held-out episodes of the Argus sets (vl/argus_*/val).
+    language_holdouts: Sequence[str] = ()
 
     # If true, will overwrite the checkpoint directory if it already exists.
     overwrite: bool = False
@@ -787,6 +790,21 @@ def _rena(
         num_workers=8,
     )
 
+
+# pi05_rena_tor_cotrain's vision-language datasets: boxes, points on objects and on free space, our scenes' objects.
+COTRAIN_VL_DATASETS = ("vl/refcoco", "vl/robopoint_object", "vl/robopoint_region", "vl/rena_inventory")
+# Each Argus set (scripts/prepare_argus_data.py) by the Vendi score of SigLIP embeddings of one frame per episode,
+# over 79 episodes each: the effective number of distinct scenes it shows (rena-al argus_scene_diversity.py).
+ARGUS_SCENE_DIVERSITY = {
+    "openaoe": 7.6,
+    "genhumanego": 6.0,
+    "egocentric100k": 5.2,
+    "realomin": 4.9,
+    "abc130k": 3.1,
+    "fastumi": 2.9,
+    "molmo": 2.7,
+    "habit": 2.3,
+}
 
 # Use `get_config` if you need to get a config by name in your code.
 _CONFIGS = [
@@ -1055,6 +1073,33 @@ _CONFIGS = [
         # boxes as rena's annotations give them, points on objects and on free space, and our own scenes' objects by
         # argus's names (few, so about three passes over them)
         vl_weights=(0.45, 0.24, 0.24, 0.07),
+    ),
+    # pi05_rena_tor_cotrain with half its VL share on Argus-annotated manipulation by other robots and people, as TRI's
+    # final phase mixes robot : VL : annotated human video 9 : 0.5 : 0.5; each Argus set weighted by how many distinct
+    # scenes it shows (Vendi score of SigLIP embeddings over 79 episodes each), at batch 32 and 64
+    *(
+        dataclasses.replace(
+            _rena(
+                name,
+                state=True,
+                boxes_in="image",
+                split="train",
+                anchor="command",
+                action_norm="per_timestep",
+                repo_id="rena/rena_autolabel_v4_interp",
+                site_holdout=TORONTO,
+                targets="cotrain",
+                vl_datasets=(*COTRAIN_VL_DATASETS, *(f"vl/argus_{d}" for d in ARGUS_SCENE_DIVERSITY)),
+                vl_share=0.1,
+                vl_weights=(
+                    *(0.5 * w for w in (0.45, 0.24, 0.24, 0.07)),
+                    *(0.5 * v / sum(ARGUS_SCENE_DIVERSITY.values()) for v in ARGUS_SCENE_DIVERSITY.values()),
+                ),
+            ),
+            batch_size=batch_size,
+            language_holdouts=tuple(f"vl/argus_{d}/val" for d in ARGUS_SCENE_DIVERSITY),
+        )
+        for name, batch_size in (("pi05_rena_tor_cotrain_argus", 32), ("pi05_rena_tor_cotrain_argus_bs64", 64))
     ),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
