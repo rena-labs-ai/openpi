@@ -795,6 +795,8 @@ def _rena(
 COTRAIN_VL_DATASETS = ("vl/refcoco", "vl/robopoint_object", "vl/robopoint_region", "vl/rena_inventory")
 # Each Argus set (scripts/prepare_argus_data.py) by the Vendi score of SigLIP embeddings of one frame per episode,
 # over 79 episodes each: the effective number of distinct scenes it shows (rena-al argus_scene_diversity.py).
+# The Argus sets filmed by several cameras: a scene camera and a wrist camera per arm, or a camera per gripper.
+ARGUS_MULTI_CAMERA = ("abc130k", "fastumi", "habit", "molmo", "realomin")
 ARGUS_SCENE_DIVERSITY = {
     "openaoe": 7.6,
     "genhumanego": 6.0,
@@ -807,12 +809,17 @@ ARGUS_SCENE_DIVERSITY = {
 }
 
 
-def _rena_argus(name: str, *, batch_size: int, inventory_boxes: bool = False) -> TrainConfig:
+def _rena_argus(name: str, *, batch_size: int, inventory_boxes: bool = False, all_cameras: bool = False) -> TrainConfig:
     """pi05_rena_tor_cotrain with half its VL share on the Argus sets, each weighted by ARGUS_SCENE_DIVERSITY, their
-    held-out episodes' targets scored. With inventory_boxes, also vl/argus_inventory: the Argus frames' inventory boxes
-    from two agreed detector pairs (Grounding DINO with OWLv2, and with zero-shot YOLOE), weighted as rena_inventory,
-    its held-out episodes' boxes scored as a detect set."""
-    vl_datasets = (*COTRAIN_VL_DATASETS, *(f"vl/argus_{d}" for d in ARGUS_SCENE_DIVERSITY))
+    held-out episodes' targets scored. With all_cameras, the sets filmed by several cameras show all of them per
+    sample (vl/argus_<set>_allcams), as their targets describe both arms. With inventory_boxes, also
+    vl/argus_inventory: the Argus frames' inventory boxes from two agreed detector pairs (Grounding DINO with OWLv2,
+    and with zero-shot YOLOE), weighted as rena_inventory, its held-out episodes' boxes scored as a detect set."""
+    argus = [
+        f"vl/argus_{d}_allcams" if all_cameras and d in ARGUS_MULTI_CAMERA else f"vl/argus_{d}"
+        for d in ARGUS_SCENE_DIVERSITY
+    ]
+    vl_datasets = (*COTRAIN_VL_DATASETS, *argus)
     vl_weights = (
         *(0.5 * w for w in (0.45, 0.24, 0.24, 0.07)),
         *(0.5 * v / sum(ARGUS_SCENE_DIVERSITY.values()) for v in ARGUS_SCENE_DIVERSITY.values()),
@@ -836,7 +843,7 @@ def _rena_argus(name: str, *, batch_size: int, inventory_boxes: bool = False) ->
     return dataclasses.replace(
         config,
         batch_size=batch_size,
-        language_holdouts=tuple(f"vl/argus_{d}/val" for d in ARGUS_SCENE_DIVERSITY),
+        language_holdouts=tuple(f"{a}/val" for a in argus),
         detect_holdouts=(*config.detect_holdouts, *(("vl/argus_inventory/val",) if inventory_boxes else ())),
     )
 
@@ -1110,11 +1117,11 @@ _CONFIGS = [
         vl_weights=(0.45, 0.24, 0.24, 0.07),
     ),
     # pi05_rena_tor_cotrain with half its VL share on Argus-annotated manipulation by other robots and people (TRI's
-    # final phase mixes robot : VL : annotated human video 9 : 0.5 : 0.5), at batch 32 and 64; then with the Argus
-    # frames' inventory boxes as "detect <name>" samples too
+    # final phase mixes robot : VL : annotated human video 9 : 0.5 : 0.5), at batch 32 and 64; then with every camera
+    # of the sets filmed by several, and the Argus frames' inventory boxes as "detect <name>" samples too
     _rena_argus("pi05_rena_tor_cotrain_argus", batch_size=32),
     _rena_argus("pi05_rena_tor_cotrain_argus_bs64", batch_size=64),
-    _rena_argus("pi05_rena_tor_cotrain_argus_det", batch_size=32, inventory_boxes=True),
+    _rena_argus("pi05_rena_tor_cotrain_argus_allcams_det", batch_size=32, inventory_boxes=True, all_cameras=True),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
