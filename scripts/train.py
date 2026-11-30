@@ -273,9 +273,10 @@ def language_step(state: training_utils.TrainState, batch: dict, rng: at.KeyArra
 
 def detect_scores(
     detect: _holdout.Detect, pdetect_step, state: training_utils.TrainState, data_sharding, mesh, prefix: str
-) -> tuple[dict[str, float], list[wandb.Image]]:
-    """The detect frames' target cross-entropy, box IoU and share of boxes at IoU 0.5 or more, and the first 16 frames
-    drawn with the target box (green) and the decoded one (red)."""
+) -> tuple[dict[str, float], list[wandb.Image], wandb.Table]:
+    """The detect frames' target cross-entropy, box IoU and share of boxes at IoU 0.5 or more; 16 frames spread over
+    the set drawn with the target box (green) and the decoded one (red); and every frame's prompt, IoU and both boxes
+    (y0 x0 y1 x1 <loc> bins) as a table."""
     ces, got = [], []
     for b in detect.batches:
         with sharding.set_mesh(mesh):
@@ -289,12 +290,22 @@ def detect_scores(
         f"{prefix}/box_iou": float(iou.mean()),
         f"{prefix}/box_acc50": float((iou >= 0.5).mean()),
     }
-    images = np.concatenate([b["image"]["base_0_rgb"] for b in detect.batches])[:16]
+    images = np.concatenate([b["image"]["base_0_rgb"] for b in detect.batches])
+    shown = np.linspace(0, len(got) - 1, min(16, len(got))).round().astype(int)
     drawn = [
-        wandb.Image(_holdout.draw_boxes(im, detect.want[i], got[i]), caption=f"{detect.prompts[i]} (IoU {iou[i]:.2f})")
-        for i, im in enumerate(images)
+        wandb.Image(
+            _holdout.draw_boxes(images[i], detect.want[i], got[i]), caption=f"{detect.prompts[i]} (IoU {iou[i]:.2f})"
+        )
+        for i in shown
     ]
-    return scores, drawn
+    table = wandb.Table(
+        columns=["prompt", "iou", "target", "predicted"],
+        data=[
+            [detect.prompts[i], round(float(iou[i]), 3), detect.want[i].tolist(), got[i].tolist()]
+            for i in range(len(got))
+        ],
+    )
+    return scores, drawn, table
 
 
 def holdout_scores(
@@ -421,7 +432,7 @@ def main(config: _config.TrainConfig):
             if detect is None:
                 logging.warning(f"{name}: fewer frames than one batch of {config.batch_size}, not scored")
                 continue
-            detects[name.split("/")[-1]] = detect
+            detects[name.removeprefix("vl/").replace("/", "_")] = detect
             logging.info(f"{name}: {len(detect.want)} detect frames, scored every {config.holdout_interval} steps")
         pdetect_step = jax.jit(detect_step)
         for name in config.language_holdouts:
@@ -483,9 +494,9 @@ def main(config: _config.TrainConfig):
             if by_step:
                 wandb.log({"joint_mae_by_step": wandb.Image(_holdout.plot_by_step(by_step))}, step=step)
             for name, detect in detects.items():
-                got, drawn = detect_scores(detect, pdetect_step, train_state, data_sharding, mesh, name)
+                got, drawn, table = detect_scores(detect, pdetect_step, train_state, data_sharding, mesh, name)
                 scores |= got
-                wandb.log({f"{name}/boxes": drawn}, step=step)
+                wandb.log({f"{name}/boxes": drawn, f"{name}/predictions": table}, step=step)
             for name, batches in languages.items():
                 ces = []
                 for b in batches:
