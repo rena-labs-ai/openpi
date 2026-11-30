@@ -11,6 +11,9 @@ argus_download.py). An episode with a high-severity data issue is left out, and 
 held out whole into OUT/val, for scoring the target's cross-entropy on episodes training never saw.
 
     uv run scripts/prepare_argus_data.py --dataset-dir ~/vl-data/argus/openaoe --out $HF_LEROBOT_HOME/vl/argus_openaoe
+
+With --all-cameras each sample shows every camera at once, each in its model slot (camera_slots): the scene camera in
+the base slot, the left and right wrist or gripper cameras in the wrist slots, as the targets describe both arms.
 """
 
 from concurrent.futures import ProcessPoolExecutor
@@ -25,6 +28,8 @@ import tyro
 
 # Argus describes these rigs' actors as grippers; human ego video as hands.
 HANDS = {"ego_head"}
+# A recording's scene camera (head camera on human ego video), before its wrist or gripper cameras.
+SCENE_CAMERAS = ("exo", "top", "head", "exo_view")
 
 
 def phrase(event: dict) -> str:
@@ -59,58 +64,88 @@ def prompts_at(ep: dict, t: float) -> list[str]:
     return [p.strip() for p in tasks + variants + own if p and p.strip()]
 
 
-def episode_samples(args: tuple[pathlib.Path, dict, pathlib.Path, int, int]) -> list[dict]:
-    """One sample a second (at each second's middle) with a target, its camera drawn per sample; frames decoded once
-    per camera and saved under out/images."""
-    dataset_dir, row, out, max_side, seed = args
+def camera_slots(cams: list[str]) -> dict[str, str]:
+    """Each camera's model slot (rena_policy.CAMERAS): the scene camera the base slot, the left and right wrist or
+    gripper cameras the wrist slots."""
+    scene = next((c for c in SCENE_CAMERAS if c in cams), None)
+    slots = {scene: "base_0_rgb"} if scene else {}
+    for cam in sorted(cams):
+        side = next((s for s in ("left", "right") if s in cam), None)
+        if cam != scene and side and f"{side}_wrist_0_rgb" not in slots.values():
+            slots[cam] = f"{side}_wrist_0_rgb"
+    return slots
+
+
+def episode_samples(args: tuple[pathlib.Path, dict, pathlib.Path, int, int, bool]) -> list[dict]:
+    """One sample a second (at each second's middle) with a target, from one camera drawn per sample or, with
+    all_cameras, from every camera at once in its slot; frames decoded once per camera and saved under out/images."""
+    dataset_dir, row, out, max_side, seed, all_cameras = args
     ep = json.loads((dataset_dir / "ep" / row["file"]).read_text())
     cams = row.get("_media") or {}
     if not cams or any(d.get("severity") == "high" for d in ep.get("data_issues") or []):
         return []
     rng = random.Random(f"{seed}/{row['file']}")
     actor = "hand" if ep.get("_rig") in HANDS else "gripper"
-    wanted = {}
+    slots = camera_slots(list(cams))
+    planned = []  # (t, prompt, target, cameras)
     for second in range(int(ep["duration_s"])):
         t = second + 0.5
         target, prompts = target_at(ep["event_labels"], t, actor), prompts_at(ep, t)
         if target and prompts:
-            wanted.setdefault(rng.choice(sorted(cams)), []).append((t, rng.choice(prompts), target))
-    samples = []
+            shot = sorted(slots) if all_cameras else [rng.choice(sorted(cams))]
+            planned.append((t, rng.choice(prompts), target, shot))
     stem = row["file"].removesuffix(".json")
-    for cam, todo in wanted.items():
-        todo.sort()
+    saved = {}  # (camera, t) -> image path
+    for cam in sorted({c for *_, shot in planned for c in shot}):
+        times = sorted(t for t, *_, shot in planned if cam in shot)
         with av.open(str(dataset_dir / cams[cam])) as container:
-            stream = container.streams.video[0]
             i = 0
-            for frame in container.decode(stream):
-                while i < len(todo) and frame.time is not None and frame.time >= todo[i][0]:
-                    t, prompt, target = todo[i]
-                    name = f"{stem}_{cam}_{t:.1f}.jpg"
+            for frame in container.decode(container.streams.video[0]):
+                while i < len(times) and frame.time is not None and frame.time >= times[i]:
+                    name = f"images/{stem}_{cam}_{times[i]:.1f}.jpg"
                     image = frame.to_image()
                     image.thumbnail((max_side, max_side))
-                    image.save(out / "images" / name, quality=90)
-                    samples.append(
-                        {"image": f"images/{name}", "prompt": prompt, "target": target, "episode": stem, "t": t}
-                    )
+                    image.save(out / name, quality=90)
+                    saved[(cam, times[i])] = name
                     i += 1
-                if i == len(todo):
+                if i == len(times):
                     break
+    samples = []
+    for t, prompt, target, shot in planned:
+        images = {cam: saved[(cam, t)] for cam in shot if (cam, t) in saved}
+        if not images:
+            continue
+        where = {"images": {slots[c]: p for c, p in images.items()}} if all_cameras else {"image": images[shot[0]]}
+        samples.append(where | {"prompt": prompt, "target": target, "episode": stem, "t": t})
     return samples
 
 
-def main(dataset_dir: pathlib.Path, out: pathlib.Path, max_side: int = 448, seed: int = 0, workers: int = 16) -> None:
+def up_one(sample: dict) -> dict:
+    """A sample's image paths as seen from OUT/val."""
+    if "images" in sample:
+        return sample | {"images": {slot: f"../{p}" for slot, p in sample["images"].items()}}
+    return sample | {"image": f"../{sample['image']}"}
+
+
+def main(
+    dataset_dir: pathlib.Path,
+    out: pathlib.Path,
+    *,
+    max_side: int = 448,
+    seed: int = 0,
+    workers: int = 16,
+    all_cameras: bool = False,
+) -> None:
     rows = json.loads((dataset_dir / "list.json").read_text())
     (out / "images").mkdir(parents=True, exist_ok=True)
-    jobs = [(dataset_dir, row, out, max_side, seed) for row in rows]
+    jobs = [(dataset_dir, row, out, max_side, seed, all_cameras) for row in rows]
     train, val = [], []
     with ProcessPoolExecutor(workers) as ex:
         for row, samples in zip(rows, tqdm.tqdm(ex.map(episode_samples, jobs), total=len(rows)), strict=True):
             (val if zlib.crc32(row["file"].encode()) % 20 == 0 else train).extend(samples)
     (out / "samples.jsonl").write_text("".join(json.dumps(s) + "\n" for s in train))
     (out / "val").mkdir(exist_ok=True)
-    (out / "val" / "samples.jsonl").write_text(
-        "".join(json.dumps(s | {"image": f"../{s['image']}"}) + "\n" for s in val)
-    )
+    (out / "val" / "samples.jsonl").write_text("".join(json.dumps(up_one(s)) + "\n" for s in val))
     print(f"{len(train)} samples, {len(val)} held out -> {out}")
 
 

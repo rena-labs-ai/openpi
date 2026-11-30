@@ -40,3 +40,16 @@ def test_human_video_prompts_are_its_instructions_and_robot_prompts_add_the_epis
     }
     assert argus.prompts_at(ego, 5) == ["Sew the first strip", "Sew the strips."]
     assert argus.prompts_at(ego | {"_rig": "teleop_arms"}, 12) == ["Sew the strips.", "The worker sewed the strips."]
+
+
+def test_each_rig_puts_its_scene_camera_in_the_base_slot_and_its_side_cameras_in_the_wrist_slots():
+    assert argus.camera_slots(["exo", "left", "right"]) == {
+        "exo": "base_0_rgb",
+        "left": "left_wrist_0_rgb",
+        "right": "right_wrist_0_rgb",
+    }
+    assert (
+        argus.camera_slots(["exo_view", "left_wrist_view", "right_wrist_view"])["left_wrist_view"] == "left_wrist_0_rgb"
+    )
+    assert argus.camera_slots(["left", "right"]) == {"left": "left_wrist_0_rgb", "right": "right_wrist_0_rgb"}
+    assert argus.camera_slots(["exo"]) == {"exo": "base_0_rgb"}
