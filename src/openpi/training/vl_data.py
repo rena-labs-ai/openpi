@@ -1,12 +1,17 @@
 """Vision-language data for co-training rena's pi0.5: images with a prompt and the answer the backbone learns as its
 target, mixed into the robot frames. A dataset is a folder under HF_LEROBOT_HOME holding samples.jsonl, one
 {"image": path relative to the folder, "prompt": ..., "target": ...} per line, and the images; a sample shot by
-several cameras names one per camera slot instead, as "images": {slot: path} (rena_policy.CAMERAS' slots)
+several cameras names one per camera slot instead, as "images": {slot: path} (rena_policy.CAMERAS' slots). A set's
+images may be packed into <set>/images.zip (scripts/pack_vl_images.py, for clusters that cap how many files one
+keeps), read from there where the image is not on disk
 (scripts/prepare_vl_data.py writes them)."""
 
 import dataclasses
+import io
 import json
+import os
 import pathlib
+import zipfile
 
 import numpy as np
 from PIL import Image
@@ -14,6 +19,22 @@ import torch.utils.data
 
 from openpi import transforms
 from openpi.policies import rena_policy
+
+
+def open_image(path: str) -> Image.Image:
+    """The image at path, or, where the set it belongs to is packed (<set>/images.zip holding images/<name>), from
+    there; each process opens a set's zip once."""
+    if os.path.exists(path):
+        return Image.open(path)
+    images_dir = os.path.dirname(path)
+    archive = os.path.join(os.path.dirname(images_dir), "images.zip")
+    key = (os.getpid(), archive)
+    if key not in _ARCHIVES:
+        _ARCHIVES[key] = zipfile.ZipFile(archive)
+    return Image.open(io.BytesIO(_ARCHIVES[key].read(f"{os.path.basename(images_dir)}/{os.path.basename(path)}")))
+
+
+_ARCHIVES: dict[tuple[int, str], zipfile.ZipFile] = {}
 
 
 class VLDataset(torch.utils.data.Dataset):
@@ -27,7 +48,10 @@ class VLDataset(torch.utils.data.Dataset):
     def __getitem__(self, index: int) -> dict:
         sample = self.samples[index]
         paths = sample.get("images") or {next(iter(rena_policy.CAMERAS)): sample["image"]}
-        images = {slot: np.asarray(Image.open(self._root / path).convert("RGB")) for slot, path in paths.items()}
+        images = {
+            slot: np.asarray(open_image(os.path.normpath(self._root / path)).convert("RGB"))
+            for slot, path in paths.items()
+        }
         return {"image": images, "prompt": sample["prompt"], "annotation": sample["target"]}
 
 

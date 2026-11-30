@@ -1,4 +1,5 @@
 import json
+import zipfile
 
 import numpy as np
 from PIL import Image
@@ -78,3 +79,18 @@ def test_a_sample_shot_by_several_cameras_fills_their_slots_and_masks_the_rest(t
         "right_wrist_0_rgb": True,
         "grounded_rgb": False,
     }
+
+
+def test_a_packed_set_reads_its_images_from_its_zip_including_from_its_held_out_folder(tmp_path):
+    (tmp_path / "val").mkdir()
+    buf = __import__("io").BytesIO()
+    Image.fromarray(np.full((10, 12, 3), 120, np.uint8)).save(buf, "JPEG")
+    with zipfile.ZipFile(tmp_path / "images.zip", "w") as z:
+        z.writestr("images/a.jpg", buf.getvalue())
+    sample = {"prompt": "detect cup", "target": "<loc0001>" * 4}
+    (tmp_path / "samples.jsonl").write_text(json.dumps(sample | {"image": "images/a.jpg"}) + "\n")
+    (tmp_path / "val" / "samples.jsonl").write_text(json.dumps(sample | {"image": "../images/a.jpg"}) + "\n")
+    for root in (tmp_path, tmp_path / "val"):
+        image = vl_data.VLDataset(root)[0]["image"]["base_0_rgb"]
+        assert image.shape == (10, 12, 3)
+        assert 110 < image.mean() < 130
