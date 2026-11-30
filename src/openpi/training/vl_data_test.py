@@ -52,3 +52,29 @@ def test_mixed_dataset_draws_its_vl_sources_by_weight():
     mixed = vl_data.MixedDataset(robot, [a, b], share=0.5, seed=0, weights=[3, 1])
     drawn = [mixed[i][0] for i in range(len(mixed))]
     assert 2.5 < drawn.count("a") / drawn.count("b") < 3.5
+
+
+def test_a_sample_shot_by_several_cameras_fills_their_slots_and_masks_the_rest(tmp_path):
+    (tmp_path / "images").mkdir()
+    Image.fromarray(np.full((20, 30, 3), 50, np.uint8)).save(tmp_path / "images" / "l.jpg")
+    Image.fromarray(np.full((40, 30, 3), 200, np.uint8)).save(tmp_path / "images" / "r.jpg")
+    (tmp_path / "samples.jsonl").write_text(
+        json.dumps(
+            {
+                "images": {"left_wrist_0_rgb": "images/l.jpg", "right_wrist_0_rgb": "images/r.jpg"},
+                "prompt": "fold the towel",
+                "target": "left gripper grasp: towel",
+            }
+        )
+        + "\n"
+    )
+    sample = vl_data.VLInputs(action_horizon=4, action_dim=7)(vl_data.VLDataset(tmp_path)[0])
+    assert sample["image"]["right_wrist_0_rgb"].shape == (40, 30, 3)
+    assert 190 < sample["image"]["right_wrist_0_rgb"].mean() < 210
+    assert not sample["image"]["base_0_rgb"].any()
+    assert {k: bool(v) for k, v in sample["image_mask"].items()} == {
+        "base_0_rgb": False,
+        "left_wrist_0_rgb": True,
+        "right_wrist_0_rgb": True,
+        "grounded_rgb": False,
+    }

@@ -1,6 +1,7 @@
 """Vision-language data for co-training rena's pi0.5: images with a prompt and the answer the backbone learns as its
 target, mixed into the robot frames. A dataset is a folder under HF_LEROBOT_HOME holding samples.jsonl, one
-{"image": path relative to the folder, "prompt": ..., "target": ...} per line, and the images
+{"image": path relative to the folder, "prompt": ..., "target": ...} per line, and the images; a sample shot by
+several cameras names one per camera slot instead, as "images": {slot: path} (rena_policy.CAMERAS' slots)
 (scripts/prepare_vl_data.py writes them)."""
 
 import dataclasses
@@ -25,26 +26,27 @@ class VLDataset(torch.utils.data.Dataset):
 
     def __getitem__(self, index: int) -> dict:
         sample = self.samples[index]
-        image = np.asarray(Image.open(self._root / sample["image"]).convert("RGB"))
-        return {"image": image, "prompt": sample["prompt"], "annotation": sample["target"]}
+        paths = sample.get("images") or {next(iter(rena_policy.CAMERAS)): sample["image"]}
+        images = {slot: np.asarray(Image.open(self._root / path).convert("RGB")) for slot, path in paths.items()}
+        return {"image": images, "prompt": sample["prompt"], "annotation": sample["target"]}
 
 
 @dataclasses.dataclass(frozen=True)
 class VLInputs(transforms.DataTransformFn):
-    """A vision-language sample as rena's model inputs: its image in the base camera's slot, the other cameras blank and
-    masked out, zero state and actions that action_loss_mask keeps out of the flow and stage losses; the state is left
+    """A vision-language sample as rena's model inputs: its images in their camera slots (one image: the base camera's),
+    the other slots blank and masked out, zero state and actions that action_loss_mask keeps out of the flow and stage losses; the state is left
     out of the prompt, as it is of the robot frames state dropout drops."""
 
     action_horizon: int
     action_dim: int
 
     def __call__(self, data: dict) -> dict:
-        image = data["image"]
-        blank = np.zeros_like(image)
+        images = data["image"]
+        blank = np.zeros_like(next(iter(images.values())))
         slots = list(rena_policy.CAMERAS)
         return {
-            "image": {slot: image if slot == slots[0] else blank for slot in slots} | {"grounded_rgb": blank},
-            "image_mask": {slot: np.bool_(slot == slots[0]) for slot in slots} | {"grounded_rgb": np.False_},
+            "image": {slot: images.get(slot, blank) for slot in slots} | {"grounded_rgb": blank},
+            "image_mask": {slot: np.bool_(slot in images) for slot in slots} | {"grounded_rgb": np.False_},
             "state": np.zeros(self.action_dim, np.float32),
             "actions": np.zeros((self.action_horizon, self.action_dim), np.float32),
             "task_stage": np.int32(0),
