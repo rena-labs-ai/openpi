@@ -55,7 +55,8 @@ class Roster:
     record_dir: str | None = None
     # host:port of rena-autolabel's track_server, for models with "trackedboxes".
     tracker: str | None = None
-    # The client is rena-sim: chunks play at the simulator's pace, so CommandAnchor goes by the arm, not the clock.
+    # The client is rena-sim: chunks play at the simulator's pace, so CommandAnchor and StaticBoxes go by the arm, not
+    # the clock.
     sim: bool = False
 
 
@@ -230,6 +231,7 @@ def create_roster(
                     train_config.data.boxes_in,
                     wrist_first=wrist_first,
                     wrist_tracker=tracker if kind == "trackedboxes" else None,
+                    sim=roster.sim,
                 )
     return policies, doc["default"]
 

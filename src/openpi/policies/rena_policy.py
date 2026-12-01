@@ -253,6 +253,22 @@ J2_HELD_MAX = -0.74
 SIM_NEW_TRIAL_RAD = 0.3
 
 
+def sim_same_trial(prompt: str | None, last_prompt: str | None, last_command: np.ndarray | None, state) -> bool:
+    """Whether a simulator's request continues the trial of the last one: the same prompt, the arm not reset."""
+    return (
+        prompt == last_prompt
+        and last_command is not None
+        and float(np.abs(last_command[:6] - np.asarray(state, dtype=np.float32)[:6]).max()) <= SIM_NEW_TRIAL_RAD
+    )
+
+
+def held_last_step(actions) -> np.ndarray:
+    """A chunk's last step as the node holds it: joint_2 kept out of the safety shell."""
+    last = np.asarray(actions)[-1].copy()
+    last[1] = min(last[1], J2_HELD_MAX)
+    return last
+
+
 class CommandAnchor(_base_policy.BasePolicy):
     """Gives an anchor="command" policy observation.prev_action, the robot's last commanded target, which rena's
     clients do not send. They play a chunk to its end at the dataset's fps, hold its last step and ask again, so a
@@ -282,20 +298,13 @@ class CommandAnchor(_base_policy.BasePolicy):
         prompt = obs.get("prompt")
         waited = time.monotonic() - self._replied
         if self._sim:
-            state = np.asarray(obs["observation.state"], dtype=np.float32)
-            played = (
-                prompt == self._prompt
-                and self._last_command is not None
-                and float(np.abs(self._last_command[:6] - state[:6]).max()) <= SIM_NEW_TRIAL_RAD
-            )
+            played = sim_same_trial(prompt, self._prompt, self._last_command, obs["observation.state"])
         else:
             played = prompt == self._prompt and self._chunk_s <= waited <= self._chunk_s + self._late_s
         prev = self._last_command if played else obs["observation.state"]
         out = self._policy.infer({**obs, "observation.prev_action": np.asarray(prev, dtype=np.float32)})
-        actions = np.asarray(out["actions"])
-        last = actions[-1].copy()
-        last[1] = min(last[1], J2_HELD_MAX)
-        self._prompt, self._last_command, self._chunk_s = prompt, last, len(actions) / self._fps
+        self._prompt, self._last_command = prompt, held_last_step(out["actions"])
+        self._chunk_s = len(out["actions"]) / self._fps
         self._replied = time.monotonic()
         return out
 
@@ -341,7 +350,8 @@ class StaticBoxes(_base_policy.BasePolicy):
     it is found on the very frame the policy sees, and training's boxes were up to 2 s old, while the next request
     comes a chunk (2 s) later with the arm moved. With a wrist_tracker, later requests get the tracker's newest wrist
     box, while it is no older than training's were (wrist_max_age_s). A trial starts when the prompt changes or after a
-    pause in requests longer than `new_trial_after_s`; other prompts pass through."""
+    pause in requests longer than `new_trial_after_s`, or with sim when the arm has been reset (sim_same_trial: a
+    simulator's requests come at its own pace); other prompts pass through."""
 
     def __init__(
         self,
@@ -353,8 +363,9 @@ class StaticBoxes(_base_policy.BasePolicy):
         wrist_first: bool = False,
         wrist_tracker: WristSource | None = None,
         wrist_max_age_s: float = 2.0,
+        sim: bool = False,
     ):
-        self._policy, self._locate, self._boxes_in = policy, locate, boxes_in
+        self._policy, self._locate, self._boxes_in, self._sim = policy, locate, boxes_in, sim
         self._new_trial_after_s = new_trial_after_s
         self._tracker, self._wrist_max_age_s = wrist_tracker, wrist_max_age_s
         wrist = wrist_first or wrist_tracker is not None
@@ -363,6 +374,7 @@ class StaticBoxes(_base_policy.BasePolicy):
         self._boxes: dict[str, list[float]] = {}
         self._sizes: dict[str, tuple[int, int]] = {}
         self._last = -np.inf
+        self._last_command: np.ndarray | None = None
 
     @property
     def metadata(self) -> dict:
@@ -372,7 +384,10 @@ class StaticBoxes(_base_policy.BasePolicy):
         prompt = obs.get("prompt", "")
         if (question := box_question(prompt)) is None:
             return self._policy.infer(obs)
-        first = prompt != self._prompt or time.monotonic() - self._last > self._new_trial_after_s
+        if self._sim:
+            first = not sim_same_trial(prompt, self._prompt, self._last_command, obs["observation.state"])
+        else:
+            first = prompt != self._prompt or time.monotonic() - self._last > self._new_trial_after_s
         if first:
             if self._tracker:
                 self._tracker.stop()
@@ -397,6 +412,8 @@ class StaticBoxes(_base_policy.BasePolicy):
         else:
             obs["target_boxes"] = boxes
         try:
-            return self._policy.infer(obs)
+            out = self._policy.infer(obs)
         finally:
             self._last = time.monotonic()
+        self._last_command = held_last_step(out["actions"])
+        return out

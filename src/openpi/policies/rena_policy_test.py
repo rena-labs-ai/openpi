@@ -218,3 +218,32 @@ def test_in_sim_a_chunk_continues_from_the_last_command_until_the_arm_is_reset()
     np.testing.assert_allclose(echo.prev[1][[0, 2]], (state + 0.2)[[0, 2]])
     np.testing.assert_allclose(echo.prev[2], reset)
     np.testing.assert_allclose(echo.prev[3], near)
+
+
+def test_in_sim_boxes_are_found_once_per_trial_however_slow_the_simulator():
+    asked, sent = [], []
+
+    def locate(images, command, what):
+        asked.append(command)
+        return {"image_0": [0.1, 0.1, 0.2, 0.2], "image_1": [0.3, 0.3, 0.4, 0.4]}
+
+    class _Policy:
+        def infer(self, obs):
+            sent.append(sorted(obs["target_boxes"]))
+            end = np.asarray(obs["observation.state"], np.float32) + 0.2
+            end[1] = -1.0
+            return {"actions": np.stack([end, end])}
+
+    boxes = rena_policy.StaticBoxes(_Policy(), locate, "image", new_trial_after_s=0.0, wrist_first=True, sim=True)
+    images = {f"observation.images.{cam}": np.zeros((4, 4, 3), np.uint8) for cam in rena_policy.CAMERAS.values()}
+    state = np.zeros(7, np.float32)
+    state[1] = -1.0
+    for s, prompt in (
+        (state, "pick lego"),
+        (state + 0.1, "pick lego"),  # tracking the last command, however long the simulator took
+        (state + 1.0, "pick lego"),  # reset for the next trial
+        (state + 1.1, "place lego in bin"),
+    ):
+        boxes.infer({**images, "observation.state": s, "prompt": prompt})
+    assert asked == ["pick up the lego", "pick up the lego", "place the lego in the bin"]
+    assert sent == [["image_0", "image_1"], ["image_0"], ["image_0", "image_1"], ["image_0", "image_1"]]
