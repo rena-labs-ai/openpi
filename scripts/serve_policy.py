@@ -1,4 +1,5 @@
 import dataclasses
+import datetime
 import enum
 import json
 import logging
@@ -7,6 +8,7 @@ import socket
 import time
 
 import jax
+import numpy as np
 from openpi_client import base_policy as _base_policy
 import tyro
 
@@ -218,7 +220,9 @@ def create_roster(
         policies[m["id"]] = served(m["id"])
         for kind, wrist_first in (("boxes", False), ("wristboxes", True), ("trackedboxes", True)):
             if m.get(kind):
-                locate = locate or gemini_locate(pathlib.Path(roster.boxes_dir))
+                locate = locate or gemini_locate(
+                    pathlib.Path(roster.boxes_dir), min_box_area=SIM_MIN_BOX_AREA if roster.sim else MIN_BOX_AREA
+                )
                 if kind == "trackedboxes" and tracker is None:
                     if roster.tracker is None:
                         raise ValueError(f"{m['id']} asks for trackedboxes, but the roster has no tracker address")
@@ -239,16 +243,20 @@ def create_roster(
 # A Gemini box smaller than this share of its image is a speck, not the target: a replay got an 8 px wrist box on an
 # empty view, and training's labels kept Gemini's noise only where it landed on the object. A far lego brick is ~0.5%.
 MIN_BOX_AREA = 0.002
+# A simulated lego brick at the start pose fills 0.18-0.19% of a base camera, under MIN_BOX_AREA; this is still 2.5x the
+# 8 px speck.
+SIM_MIN_BOX_AREA = 0.0005
 
 
 def box_area(box: list[float]) -> float:
     return (box[2] - box[0]) * (box[3] - box[1])
 
 
-def gemini_locate(boxes_dir: pathlib.Path):
+def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA):
     """A StaticBoxes locate: rena-autolabel's deploy question to Gemini (pointing.ask_frames on all three cameras, no
-    thinking), each answer saved in boxes_dir as the frames with the boxes drawn (look.sheet) and as JSON. A box
-    smaller than MIN_BOX_AREA counts as no box."""
+    thinking). Each call is kept in boxes_dir under its own name: the RGB frames Gemini saw (.npz), its whole answer
+    before any box is dropped (.json, which names the .npz) and the frames with the boxes drawn (look.sheet, .jpg). A
+    box smaller than min_box_area counts as no box."""
     import cv2
     import look
     import pointing
@@ -259,12 +267,22 @@ def gemini_locate(boxes_dir: pathlib.Path):
         t0 = time.monotonic()
         bgr = {cam: cv2.cvtColor(im, cv2.COLOR_RGB2BGR) for cam, im in images.items()}
         answer, usage = pointing.ask_frames(bgr, command, what, thinking=False)
-        name = f"{time.strftime('%Y%m%d_%H%M%S')}_{what.removeprefix('the ').replace(' ', '_')}"
+        # microseconds: several clients may ask for the same target within a second
+        name = f"{datetime.datetime.now().astimezone().strftime('%Y%m%d_%H%M%S_%f')}_{what.removeprefix('the ').replace(' ', '_')}"
+        np.savez_compressed(boxes_dir / f"{name}.npz", **images)
         cv2.imwrite(str(boxes_dir / f"{name}.jpg"), look.sheet(images, answer))
-        record = {"command": command, "what": what, "answer": answer, "usage": usage, "seconds": time.monotonic() - t0}
+        record = {
+            "command": command,
+            "what": what,
+            "answer": answer,
+            "min_box_area": min_box_area,
+            "frames": f"{name}.npz",
+            "usage": usage,
+            "seconds": time.monotonic() - t0,
+        }
         (boxes_dir / f"{name}.json").write_text(json.dumps(record, indent=1))
         boxes = {cam: a and a["box"] for cam, a in answer.items()}
-        if specks := {cam: box for cam, box in boxes.items() if box and box_area(box) < MIN_BOX_AREA}:
+        if specks := {cam: box for cam, box in boxes.items() if box and box_area(box) < min_box_area}:
             logging.info("Dropped Gemini's speck boxes %s", specks)
         return {cam: None if cam in specks else box for cam, box in boxes.items()}
 
