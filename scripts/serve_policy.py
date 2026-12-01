@@ -252,11 +252,22 @@ def box_area(box: list[float]) -> float:
     return (box[2] - box[0]) * (box[3] - box[1])
 
 
+def grow_box(box: list[float], area: float = MIN_BOX_AREA) -> list[float]:
+    """A box under area grown about its centre to it, its aspect kept, clipped to the image: a drawn outline is a fixed
+    width, and round a sim lego brick it left a ~7x5 px hole that hid the brick."""
+    if box_area(box) >= area:
+        return box
+    scale = (area / box_area(box)) ** 0.5
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    hw, hh = (box[2] - box[0]) * scale / 2, (box[3] - box[1]) * scale / 2
+    return [max(0.0, cx - hw), max(0.0, cy - hh), min(1.0, cx + hw), min(1.0, cy + hh)]
+
+
 def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA):
     """A StaticBoxes locate: rena-autolabel's deploy question to Gemini (pointing.ask_frames on all three cameras, no
     thinking). Each call is kept in boxes_dir under its own name: the RGB frames Gemini saw (.npz), its whole answer
     before any box is dropped (.json, which names the .npz) and the frames with the boxes drawn (look.sheet, .jpg). A
-    box smaller than min_box_area counts as no box."""
+    box smaller than min_box_area counts as no box; one smaller than MIN_BOX_AREA is grown to it (grow_box)."""
     import cv2
     import look
     import pointing
@@ -284,7 +295,7 @@ def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA
         boxes = {cam: a and a["box"] for cam, a in answer.items()}
         if specks := {cam: box for cam, box in boxes.items() if box and box_area(box) < min_box_area}:
             logging.info("Dropped Gemini's speck boxes %s", specks)
-        return {cam: None if cam in specks else box for cam, box in boxes.items()}
+        return {cam: None if cam in specks or not box else grow_box(box) for cam, box in boxes.items()}
 
     return locate
 
