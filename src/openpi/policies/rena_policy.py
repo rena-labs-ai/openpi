@@ -248,6 +248,11 @@ class AnchorOnCommand(transforms.DataTransformFn):
 J2_HELD_MAX = -0.74
 
 
+# A simulated arm this far from its last command (any joint) has been reset: it tracks a played chunk's last step to
+# well under this once the chunk holds.
+SIM_NEW_TRIAL_RAD = 0.3
+
+
 class CommandAnchor(_base_policy.BasePolicy):
     """Gives an anchor="command" policy observation.prev_action, the robot's last commanded target, which rena's
     clients do not send. They play a chunk to its end at the dataset's fps, hold its last step and ask again, so a
@@ -257,10 +262,13 @@ class CommandAnchor(_base_policy.BasePolicy):
     prompt. In the training data the arm lags its command by 0.1 rad typically and 0.7 rad at the 99th percentile, so
     the distance between them cannot tell these cases apart. The node holds joint_2 out of the shell before it plays a
     chunk, so the last command is that held one; unheld, a policy pushing into the shell would anchor each chunk
-    further in."""
+    further in.
 
-    def __init__(self, policy: _base_policy.BasePolicy, fps: float = 25.0, late_s: float = 1.0):
-        self._policy, self._fps, self._late_s = policy, fps, late_s
+    With sim, the clock says nothing (a simulator plays chunks at its own pace): a request with the same prompt gets
+    the last step unless the arm is more than SIM_NEW_TRIAL_RAD from it, as after a reset for a new trial."""
+
+    def __init__(self, policy: _base_policy.BasePolicy, fps: float = 25.0, late_s: float = 1.0, *, sim: bool = False):
+        self._policy, self._fps, self._late_s, self._sim = policy, fps, late_s, sim
         self._prompt: str | None = None
         self._last_command: np.ndarray | None = None
         self._chunk_s = 0.0
@@ -273,7 +281,15 @@ class CommandAnchor(_base_policy.BasePolicy):
     def infer(self, obs: dict) -> dict:
         prompt = obs.get("prompt")
         waited = time.monotonic() - self._replied
-        played = prompt == self._prompt and self._chunk_s <= waited <= self._chunk_s + self._late_s
+        if self._sim:
+            state = np.asarray(obs["observation.state"], dtype=np.float32)
+            played = (
+                prompt == self._prompt
+                and self._last_command is not None
+                and float(np.abs(self._last_command[:6] - state[:6]).max()) <= SIM_NEW_TRIAL_RAD
+            )
+        else:
+            played = prompt == self._prompt and self._chunk_s <= waited <= self._chunk_s + self._late_s
         prev = self._last_command if played else obs["observation.state"]
         out = self._policy.infer({**obs, "observation.prev_action": np.asarray(prev, dtype=np.float32)})
         actions = np.asarray(out["actions"])

@@ -55,6 +55,8 @@ class Roster:
     record_dir: str | None = None
     # host:port of rena-autolabel's track_server, for models with "trackedboxes".
     tracker: str | None = None
+    # The client is rena-sim: chunks play at the simulator's pace, so CommandAnchor goes by the arm, not the clock.
+    sim: bool = False
 
 
 @dataclasses.dataclass
@@ -206,7 +208,9 @@ def create_roster(
 
         def served(mid: str, policy=policy, anchor=train_config.data.anchor) -> _base_policy.BasePolicy:
             # each id its own anchor: a robot's trial runs on one id
-            return rena_policy.CommandAnchor(recorded(policy, mid)) if anchor == "command" else recorded(policy, mid)
+            if anchor != "command":
+                return recorded(policy, mid)
+            return rena_policy.CommandAnchor(recorded(policy, mid), sim=roster.sim)
 
         served(m["id"]).infer(rena_policy.make_rena_example())
         logging.info("Loaded %s (%s) from %s", m["id"], m["config"], m["dir"])

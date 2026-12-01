@@ -188,3 +188,33 @@ def test_with_the_state_in_the_prompt_only_frames_whose_prompt_leaves_it_out_kee
     assert [g["annotation"] for g in gated if g["drop_state"]] == [p["annotation"] for p in plain if p["drop_state"]]
     assert any(g["annotation"] for g in gated)
     assert any(not g["drop_state"] for g in gated)
+
+
+class _Echo:
+    """A policy that answers with a 2-step chunk ending at the request's state + 0.2, and records prev_action."""
+
+    def __init__(self):
+        self.prev = []
+
+    def infer(self, obs):
+        self.prev.append(np.asarray(obs["observation.prev_action"]).copy())
+        end = np.asarray(obs["observation.state"], np.float32) + 0.2
+        end[1] = -1.0  # inside the work zone, so the held joint_2 cap leaves it
+        return {"actions": np.stack([end, end])}
+
+
+def test_in_sim_a_chunk_continues_from_the_last_command_until_the_arm_is_reset():
+    echo = _Echo()
+    anchor = rena_policy.CommandAnchor(echo, sim=True)
+    state = np.zeros(7, np.float32)
+    state[1] = -1.0
+    anchor.infer({"observation.state": state, "prompt": "pick lego"})
+    near = state + 0.1  # tracking the last command (state + 0.2) after a slow, late request
+    anchor.infer({"observation.state": near, "prompt": "pick lego"})
+    reset = state + 1.0  # a new trial's start pose
+    anchor.infer({"observation.state": reset, "prompt": "pick lego"})
+    anchor.infer({"observation.state": near, "prompt": "pick toy"})
+    np.testing.assert_allclose(echo.prev[0], state)
+    np.testing.assert_allclose(echo.prev[1][[0, 2]], (state + 0.2)[[0, 2]])
+    np.testing.assert_allclose(echo.prev[2], reset)
+    np.testing.assert_allclose(echo.prev[3], near)
