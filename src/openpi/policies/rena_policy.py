@@ -334,6 +334,16 @@ def box_question(prompt: str) -> tuple[str, str] | None:
     return None
 
 
+def nameless_prompt(prompt: str) -> str:
+    """A pick or place skill prompt as training's nameless box prompts put it (autolabel_prompts.skill_text): the box
+    names the target, so "pick X" is "pick object" and "place X in Y" is "place X in container"."""
+    from rena_task_grammar import compose
+
+    if m := _PLACE.match(prompt):
+        return compose("place", m["obj"], "container")
+    return compose("pick", "object")
+
+
 class WristSource(Protocol):
     """Where the wrist box comes from after a trial's first request (wrist_tracker.WristTracker through a TrackerClient):
     start() gives it that request's frames and Gemini's box in each camera that sees the target, latest() is its newest
@@ -355,7 +365,8 @@ class StaticBoxes(_base_policy.BasePolicy):
     comes a chunk (2 s) later with the arm moved. With a wrist_tracker, later requests get the tracker's newest wrist
     box, while it is no older than training's were (wrist_max_age_s). A trial starts when the prompt changes or after a
     pause in requests longer than `new_trial_after_s`, or with sim when the arm has been reset (sim_same_trial: a
-    simulator's requests come at its own pace); other prompts pass through."""
+    simulator's requests come at its own pace); other prompts pass through. With nameless, the policy gets the prompt
+    without the target's name (nameless_prompt), as a third of training's box prompts were; the locate still gets it."""
 
     def __init__(
         self,
@@ -368,8 +379,10 @@ class StaticBoxes(_base_policy.BasePolicy):
         wrist_tracker: WristSource | None = None,
         wrist_max_age_s: float = 2.0,
         sim: bool = False,
+        nameless: bool = False,
     ):
         self._policy, self._locate, self._boxes_in, self._sim = policy, locate, boxes_in, sim
+        self._nameless = nameless
         self._new_trial_after_s = new_trial_after_s
         self._tracker, self._wrist_max_age_s = wrist_tracker, wrist_max_age_s
         wrist = wrist_first or wrist_tracker is not None
@@ -398,6 +411,7 @@ class StaticBoxes(_base_policy.BasePolicy):
             wrist_tracker=self._tracker,
             wrist_max_age_s=self._wrist_max_age_s,
             sim=self._sim,
+            nameless=self._nameless,
         )
 
     def infer(self, obs: dict) -> dict:
@@ -425,10 +439,12 @@ class StaticBoxes(_base_policy.BasePolicy):
             if box is not None and age <= self._wrist_max_age_s:
                 boxes[WRIST_CAMERA] = box
         obs = dict(obs)
+        if self._nameless:
+            obs["prompt"] = nameless_prompt(prompt)
         if self._boxes_in == "text":
             from autolabel_prompts import with_boxes
 
-            obs["prompt"] = with_boxes(prompt, boxes, self._sizes)
+            obs["prompt"] = with_boxes(obs["prompt"], boxes, self._sizes)
         else:
             obs["target_boxes"] = boxes
         try:

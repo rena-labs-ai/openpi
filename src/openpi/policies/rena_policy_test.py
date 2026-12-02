@@ -293,3 +293,29 @@ def test_in_sim_clients_of_one_model_each_get_the_boxes_found_on_their_own_frame
         client.infer(request(value, s))
     assert asked == ["pick up the lego", "pick up the lego"]
     assert sent == [0.1, 0.2, 0.1, 0.2]
+
+
+@pytest.mark.parametrize("boxes_in", ["image", "text"])
+def test_a_nameless_box_policy_gets_the_target_by_its_box_alone_while_gemini_gets_its_name(boxes_in):
+    asked, prompts = [], []
+
+    def locate(images, command, what):
+        asked.append(what)
+        return {"image_0": [0.1, 0.1, 0.2, 0.2]}
+
+    class _Policy:
+        def infer(self, obs):
+            prompts.append(obs["prompt"])
+            return {"actions": np.zeros((2, 7))}
+
+    boxes = rena_policy.StaticBoxes(_Policy(), locate, boxes_in, nameless=True)
+    images = {f"observation.images.{cam}": np.zeros((4, 4, 3), np.uint8) for cam in rena_policy.CAMERAS.values()}
+    for prompt in ("pick lego", "place lego on shelf", "pick up the lego and place it in the bin"):
+        boxes.infer({**images, "observation.state": np.zeros(7, np.float32), "prompt": prompt})
+    assert asked == ["the lego", "the shelf"]
+    assert [p.split(" at ")[0] for p in prompts] == [
+        "pick object",
+        "place lego in container",
+        "pick up the lego and place it in the bin",
+    ]
+    assert (" at Right: <loc" in prompts[0]) == (boxes_in == "text")

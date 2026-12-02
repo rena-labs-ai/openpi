@@ -47,8 +47,10 @@ class Roster:
     A model with "boxes": true is also served as "<id>+boxes": its pick and place prompts get the target's box from
     Gemini once per trial (rena_policy.StaticBoxes, gemini_locate), which needs rena-autolabel's autolabel folder
     importable and GEMINI_API_KEY set; with "wristboxes": true it is also served as "<id>+wristboxes", whose first
-    request of a trial gets the wrist camera's box too, and with "trackedboxes": true as "<id>+trackedboxes", whose
-    later requests get the wrist box SAM tracks through the robot's wrist stream (Roster.tracker)."""
+    request of a trial gets the wrist camera's box too, with "namelessboxes": true as "<id>+namelessboxes", which is
+    "+wristboxes" with the target's name left out of the prompt the model gets ("pick object"), and with
+    "trackedboxes": true as "<id>+trackedboxes", whose later requests get the wrist box SAM tracks through the robot's
+    wrist stream (Roster.tracker)."""
 
     path: str
     # Where each Gemini answer is kept, with the frames it saw.
@@ -218,7 +220,12 @@ def create_roster(
         served(m["id"]).infer(rena_policy.make_rena_example())
         logging.info("Loaded %s (%s) from %s", m["id"], m["config"], m["dir"])
         policies[m["id"]] = served(m["id"])
-        for kind, wrist_first in (("boxes", False), ("wristboxes", True), ("trackedboxes", True)):
+        for kind, wrist_first in (
+            ("boxes", False),
+            ("wristboxes", True),
+            ("namelessboxes", True),
+            ("trackedboxes", True),
+        ):
             if m.get(kind):
                 locate = locate or gemini_locate(
                     pathlib.Path(roster.boxes_dir), min_box_area=SIM_MIN_BOX_AREA if roster.sim else MIN_BOX_AREA
@@ -236,6 +243,7 @@ def create_roster(
                     wrist_first=wrist_first,
                     wrist_tracker=tracker if kind == "trackedboxes" else None,
                     sim=roster.sim,
+                    nameless=kind == "namelessboxes",
                 )
     return policies, doc["default"]
 
