@@ -247,3 +247,49 @@ def test_in_sim_boxes_are_found_once_per_trial_however_slow_the_simulator():
         boxes.infer({**images, "observation.state": s, "prompt": prompt})
     assert asked == ["pick up the lego", "pick up the lego", "place the lego in the bin"]
     assert sent == [["image_0", "image_1"], ["image_0"], ["image_0", "image_1"], ["image_0", "image_1"]]
+
+
+def test_in_sim_each_client_of_one_model_continues_from_its_own_last_command():
+    echo = _Echo()
+    anchor = rena_policy.CommandAnchor(echo, sim=True)
+    a, b = anchor.for_connection(), anchor.for_connection()
+    state_a, state_b = np.zeros(7, np.float32), np.full(7, 0.5, np.float32)
+    state_a[1] = state_b[1] = -1.0
+    for client, state in ((a, state_a), (b, state_b), (a, state_a + 0.1), (b, state_b + 0.1)):
+        client.infer({"observation.state": state, "prompt": "pick lego"})
+    np.testing.assert_allclose(echo.prev[2][[0, 2]], (state_a + 0.2)[[0, 2]])
+    np.testing.assert_allclose(echo.prev[3][[0, 2]], (state_b + 0.2)[[0, 2]])
+
+
+def test_in_sim_clients_of_one_model_each_get_the_boxes_found_on_their_own_frames():
+    asked, sent = [], []
+
+    def locate(images, command, what):
+        asked.append(command)
+        x = float(images["image_0"][0, 0, 0]) / 10
+        return {"image_0": [x, 0.1, x + 0.1, 0.2]}
+
+    class _Policy:
+        def infer(self, obs):
+            sent.append(obs["target_boxes"]["image_0"][0])
+            end = np.asarray(obs["observation.state"], np.float32) + 0.2
+            end[1] = -1.0
+            return {"actions": np.stack([end, end])}
+
+    boxes = rena_policy.StaticBoxes(
+        rena_policy.CommandAnchor(_Policy(), sim=True), locate, "image", new_trial_after_s=0.0, sim=True
+    )
+    a, b = boxes.for_connection(), boxes.for_connection()
+    state = np.zeros(7, np.float32)
+    state[1] = -1.0
+
+    def request(value, s):
+        images = {
+            f"observation.images.{cam}": np.full((4, 4, 3), value, np.uint8) for cam in rena_policy.CAMERAS.values()
+        }
+        return {**images, "observation.state": s, "prompt": "pick lego"}
+
+    for client, value, s in ((a, 1, state), (b, 2, state), (a, 1, state + 0.1), (b, 2, state + 0.1)):
+        client.infer(request(value, s))
+    assert asked == ["pick up the lego", "pick up the lego"]
+    assert sent == [0.1, 0.2, 0.1, 0.2]

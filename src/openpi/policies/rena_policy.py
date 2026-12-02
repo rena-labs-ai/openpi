@@ -294,6 +294,10 @@ class CommandAnchor(_base_policy.BasePolicy):
     def metadata(self) -> dict:
         return self._policy.metadata
 
+    def for_connection(self) -> "CommandAnchor":
+        """This anchor for one client, with its own last command: clients sharing one would anchor on each other's."""
+        return CommandAnchor(self._policy, self._fps, self._late_s, sim=self._sim)
+
     def infer(self, obs: dict) -> dict:
         prompt = obs.get("prompt")
         waited = time.monotonic() - self._replied
@@ -369,6 +373,7 @@ class StaticBoxes(_base_policy.BasePolicy):
         self._new_trial_after_s = new_trial_after_s
         self._tracker, self._wrist_max_age_s = wrist_tracker, wrist_max_age_s
         wrist = wrist_first or wrist_tracker is not None
+        self._wrist_first = wrist_first
         self._cameras = (*STATIC_BOX_CAMERAS, WRIST_CAMERA) if wrist else STATIC_BOX_CAMERAS
         self._prompt: str | None = None
         self._boxes: dict[str, list[float]] = {}
@@ -379,6 +384,21 @@ class StaticBoxes(_base_policy.BasePolicy):
     @property
     def metadata(self) -> dict:
         return self._policy.metadata
+
+    def for_connection(self) -> "StaticBoxes":
+        """These boxes for one client, with its own trial: clients sharing one would take each other's boxes, or start
+        a trial, and its Gemini call, on nearly every request. The wrist tracker stays shared."""
+        inner = self._policy.for_connection() if hasattr(self._policy, "for_connection") else self._policy
+        return StaticBoxes(
+            inner,
+            self._locate,
+            self._boxes_in,
+            self._new_trial_after_s,
+            wrist_first=self._wrist_first,
+            wrist_tracker=self._tracker,
+            wrist_max_age_s=self._wrist_max_age_s,
+            sim=self._sim,
+        )
 
     def infer(self, obs: dict) -> dict:
         prompt = obs.get("prompt", "")
