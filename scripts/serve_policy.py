@@ -38,7 +38,7 @@ class Checkpoint:
 @dataclasses.dataclass
 class ModelSet:
     """Load several checkpoints of one training config from a models.json
-    roster: {"models": [{"id", "label", "delivered_at", "dir"}, ...],
+    roster: {"models": [{"id", "label", "delivered_at", "task_grammar", "dir"}, ...],
     "default": "<id>"}.
     The model is selected per connection (ws path /m/<id>)."""
 
@@ -125,15 +125,12 @@ def checkpoint_norm_stats(ckpt_dir: str) -> dict:
     return _checkpoints.load_norm_stats(assets, ids[0])
 
 
-def create_model_set(
-    args: Args,
-) -> tuple[dict[str, _policy.Policy], str, dict[str, str], dict[str, str | None]]:
-    """(policies, default id, labels, delivered_at) from a models.json roster."""
+def create_model_set(args: Args) -> tuple[dict[str, _policy.Policy], str, dict[str, dict]]:
+    """(policies, default id, catalog fields per id) from a models.json roster."""
     roster = json.loads(pathlib.Path(args.policy.roster).read_text())
     train_config = _config.get_config(args.policy.config)
     policies: dict[str, _policy.Policy] = {}
-    labels: dict[str, str] = {}
-    delivered_at: dict[str, str | None] = {}
+    catalog: dict[str, dict] = {}
     for m in roster["models"]:
         logging.info("Loading model %s from %s", m["id"], m["dir"])
         policies[m["id"]] = _policy_config.create_trained_policy(
@@ -142,11 +139,19 @@ def create_model_set(
             default_prompt=args.default_prompt,
             norm_stats=checkpoint_norm_stats(m["dir"]),
         )
-        labels[m["id"]] = m.get("label") or m["id"]
-        delivered_at[m["id"]] = m.get("delivered_at")
+        catalog[m["id"]] = catalog_fields(m)
     default = roster["default"]
     warm_default(policies[default], default, train_config)
-    return policies, default, labels, delivered_at
+    return policies, default, catalog
+
+
+def catalog_fields(entry: dict) -> dict:
+    """What `GET /models` lists beside a roster entry's id; null where the roster has none."""
+    return {
+        "label": entry.get("label") or entry["id"],
+        "delivered_at": entry.get("delivered_at"),
+        "task_grammar": entry.get("task_grammar"),
+    }
 
 
 def warm_default(policy: _policy.Policy, model_id: str, train_config) -> None:
@@ -173,12 +178,11 @@ def main(args: Args) -> None:
     logging.info("Creating server (host: %s, ip: %s)", hostname, local_ip)
 
     if isinstance(args.policy, ModelSet):
-        policies, default, labels, delivered_at = create_model_set(args)
+        policies, default, catalog = create_model_set(args)
         server = websocket_policy_server.WebsocketPolicyServer(
             policies=policies,
             default=default,
-            labels=labels,
-            delivered_at=delivered_at,
+            catalog=catalog,
             host="0.0.0.0",
             port=args.port,
         )
