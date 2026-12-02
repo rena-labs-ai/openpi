@@ -31,8 +31,7 @@ def _multi():
     return WebsocketPolicyServer(
         policies=policies,
         default="exp_v14/70000",
-        labels={"exp_v14/70000": "v14"},
-        delivered_at={"exp_v14/70000": "2026-09-24T06:15:00+00:00"},
+        catalog={"exp_v14/70000": {"label": "v14", "delivered_at": "2026-09-24T06:15:00+00:00"}},
     )
 
 
@@ -63,26 +62,28 @@ def test_constructor_requires_default_in_policies():
         WebsocketPolicyServer(policies={"a": _StubPolicy()}, default="b")
 
 
-def test_catalog_lists_ids_with_labels_and_default():
+def test_catalog_lists_ids_in_policy_order_with_their_fields_and_default():
     assert _multi()._catalog() == {  # noqa: SLF001
         "models": [
             {"id": "exp_v14/70000", "label": "v14", "delivered_at": "2026-09-24T06:15:00+00:00"},
-            # No delivery time in the roster: null, never a guessed one.
-            {"id": "exp_v13/70000", "label": "exp_v13/70000", "delivered_at": None},
+            {"id": "exp_v13/70000"},
         ],
         "default": "exp_v14/70000",
     }
 
 
-def test_the_catalog_passes_the_instant_through_unformatted():
-    # The whole point of carrying it: the serving host must not decide which
-    # day this is. The client formats it in the viewer's zone.
+def test_the_catalog_passes_each_field_through_unchanged():
+    grammar = {"version": "f104d8817c18", "objects": ["lego"], "locations": {"bin": "in"}}
     server = WebsocketPolicyServer(
         policies={"a/1": _StubPolicy()},
         default="a/1",
-        delivered_at={"a/1": "2026-09-25T03:00:00+00:00"},
+        catalog={"a/1": {"delivered_at": "2026-09-25T03:00:00+00:00", "task_grammar": grammar}},
     )
-    assert server._catalog()["models"][0]["delivered_at"] == "2026-09-25T03:00:00+00:00"  # noqa: SLF001
+    assert json.loads(json.dumps(server._catalog()))["models"][0] == {  # noqa: SLF001
+        "id": "a/1",
+        "delivered_at": "2026-09-25T03:00:00+00:00",
+        "task_grammar": grammar,
+    }
 
 
 def test_connection_policy_routes_and_rejects():
