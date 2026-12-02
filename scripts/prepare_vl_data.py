@@ -7,11 +7,13 @@ the model's square input (autolabel_prompts.loc_box), four per box and two (y, x
         --out OUT --kind object_ref [--limit N]
 
 Two point evaluation sets with the answer's mask (samples' "mask", saved beside the image at its size) and no target:
-RoboPoint's Where2Place (free space) and RoboRefIt (objects, its testB parquet shards):
+RoboPoint's Where2Place (free space) and RoboRefIt (objects, its testB parquet shards). And an identification set from a
+detect set (--annotations the detect set's folder):
 
     uv run scripts/prepare_vl_data.py --source where2place --annotations WHERE2PLACE_DIR --images WHERE2PLACE_DIR --out OUT
     uv run scripts/prepare_vl_data.py --source roborefit --annotations TESTB_SHARDS_DIR --images TESTB_SHARDS_DIR \
         --out OUT --limit 400
+    uv run scripts/prepare_vl_data.py --source identify --annotations DETECT_SET --images DETECT_SET --out OUT
 
 Images are saved with their longest side at most --max-side pixels; boxes and points are fractions, so they hold.
 """
@@ -100,6 +102,25 @@ def roborefit(shards: pathlib.Path, out: pathlib.Path, limit: int, max_side: int
     return samples
 
 
+def identify(detect_set: pathlib.Path, out: pathlib.Path) -> list[dict]:
+    """A detect set's one-box samples asked the other way round, as training asks some (vl_data.identification): the
+    box drawn on the image, IDENTIFY_PROMPT, and the name to give."""
+    from openpi.training import vl_data
+
+    samples = []
+    for i, sample in enumerate(vl_data.VLDataset(detect_set).samples):
+        image = np.asarray(vl_data.open_image(str(detect_set / sample["image"])).convert("RGB"))
+        turned = vl_data.identification(sample, {"base_0_rgb": image})
+        if turned is None:
+            continue
+        images, prompt, target = turned
+        (out / "images").mkdir(parents=True, exist_ok=True)
+        name = f"{i:05d}_{pathlib.Path(sample['image']).name}"  # an image boxes as many objects as it shows
+        Image.fromarray(images["base_0_rgb"]).save(out / "images" / name, quality=90)
+        samples.append({"image": f"images/{name}", "prompt": prompt, "target": target})
+    return samples
+
+
 def loc_point(x: float, y: float, size: tuple[int, int]) -> str:
     return loc_box([x, y, x, y], size, Mix.input_px)[: len("<loc0000><loc0000>")]
 
@@ -178,8 +199,10 @@ def main(
         samples = where2place(annotations, out, max_side)
     elif source == "roborefit":
         samples = roborefit(annotations, out, limit, max_side, seed)
+    elif source == "identify":
+        samples = identify(annotations, out)
     else:
-        raise SystemExit(f"unknown source {source}: refcoco, robopoint, where2place or roborefit")
+        raise SystemExit(f"unknown source {source}: refcoco, robopoint, where2place, roborefit or identify")
     (out / "samples.jsonl").write_text("".join(json.dumps(s) + "\n" for s in samples))
     print(f"{len(samples)} samples -> {out}")
 
