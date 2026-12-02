@@ -41,6 +41,10 @@ def _parse_image(image) -> np.ndarray:
     return image
 
 
+# The prompt of an identification sample: the target's box is drawn on the images and the backbone names what is in it.
+IDENTIFY_PROMPT = "identify the boxed object"
+
+
 def draw_box(image: np.ndarray, box) -> np.ndarray:
     """The box outlined on a copy of the image, about 2 px wide once pi0.5 scales the image to 224; magenta, as the
     rena arm is red."""
@@ -74,7 +78,10 @@ class RenaInputs(transforms.DataTransformFn):
         }
         if "actions" in data:
             inputs["actions"] = np.asarray(data["actions"], dtype=np.float32)
-            inputs["action_loss_mask"] = np.True_
+            # AutolabelPrompt's stage-only frames train the stage head alone, its identification frames the language
+            # target alone: neither prompt is the task these actions carry out
+            inputs["action_loss_mask"] = np.bool_(not (data.get("stage_only") or data.get("identify_only")))
+            inputs["stage_loss_mask"] = np.bool_(not data.get("identify_only"))
         if "task_stage" in data:
             inputs["task_stage"] = np.asarray(data["task_stage"], dtype=np.int32)
         for key in ("prompt", "drop_state", "annotation"):
@@ -175,6 +182,12 @@ class AutolabelPrompt(transforms.DataTransformFn):
     seed: int | None = None
     annotate: bool = False
     state_in_prompt: bool = False
+    # Of the frames that learn an annotation, the share that instead show the skill target's boxes drawn on every camera
+    # that sees it, ask IDENTIFY_PROMPT, and learn the target's name alone.
+    identify: float = 0.0
+    # Of the frames a pick-and-place recording holds its object on (pick done, place not), the share prompted with the
+    # pick skill, as a robot asked to pick is until it stops, that train the stage head alone: picked_placing.
+    pick_when_holding: float = 0.0
 
     @functools.cached_property
     def _records(self) -> dict[int, dict]:
@@ -212,7 +225,62 @@ class AutolabelPrompt(transforms.DataTransformFn):
         data["drop_state"] = bool(rng.random() < self.state_dropout)
         if self.annotate and self.state_in_prompt and not data["drop_state"]:
             data["annotation"] = ""
+        # drawn after the prompt's, the annotation's and the state's, so those stay as they were
+        if rec is not None and self.pick_when_holding and rng.random() < self.pick_when_holding:
+            data |= self._picking_while_holding(rec, frame, rng)
+        if (
+            rec is not None
+            and self.identify
+            and data.get("annotation")
+            and not data.get("stage_only")
+            and rng.random() < self.identify
+        ):
+            data |= self._identification(rec, frame, rng)
         return data
+
+    def _picking_while_holding(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
+        """The pick skill's prompt on a frame its recording holds the object on, with the boxes a robot asked to pick
+        is shown (the object where it lay, as boxes_in draws them) as often as box prompts carry them; {} elsewhere."""
+        from autolabel_prompts import CAMS
+        from autolabel_prompts import boxes_at
+        from autolabel_prompts import class_names
+        from autolabel_prompts import skill_text
+        from autolabel_prompts import with_boxes
+
+        by = {sk["name"]: sk for sk in rec["skills"]}
+        pick, place = by.get("pick"), by.get("place")
+        if pick is None or place is None or not pick["done"] <= frame < place["done"]:
+            return {}
+        names = class_names(rec) if rng.random() < self.mix.class_names else None
+        text = skill_text(pick, names=names)
+        labels = boxes_at(pick, pick["start"], "deploy") if rng.random() < self.mix.boxes else {}
+        boxes = {c: b["box"] for _, c in CAMS if (b := labels.get(c))}
+        out = {"stage_only": True} | ({"annotation": ""} if self.annotate else {})
+        if self.boxes_in == "text":
+            return out | {"prompt": with_boxes(text, boxes, rec["image_sizes"], self.mix.input_px)}
+        return out | {"prompt": text, "target_boxes": boxes}
+
+    def _identification(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
+        """The skill target's clean-track boxes drawn on (or written into) the frame, IDENTIFY_PROMPT, and its name as
+        the annotation, the instruction's or argus's as often as the annotations use either; {} where no camera sees
+        it."""
+        from autolabel_prompts import CAMS
+        from autolabel_prompts import boxes_at
+        from autolabel_prompts import class_names
+        from autolabel_prompts import skill_at
+        from autolabel_prompts import with_boxes
+
+        sk = skill_at(rec, frame)
+        labels = boxes_at(sk, frame, "track") if sk is not None else {}
+        boxes = {c: b["box"] for _, c in CAMS if (b := labels.get(c))}
+        if not boxes:
+            return {}
+        key = "object" if sk["name"] == "pick" else "container"
+        names = class_names(rec) if rng.random() < self.mix.class_names else {}
+        out = {"identify_only": True, "annotation": names.get(key, sk.get(key))}
+        if self.boxes_in == "text":
+            return out | {"prompt": with_boxes(IDENTIFY_PROMPT, boxes, rec["image_sizes"], self.mix.input_px)}
+        return out | {"prompt": IDENTIFY_PROMPT, "target_boxes": boxes}
 
 
 @dataclasses.dataclass(frozen=True)

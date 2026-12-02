@@ -11,6 +11,7 @@ import io
 import json
 import os
 import pathlib
+import re
 import zipfile
 
 import numpy as np
@@ -36,10 +37,42 @@ def open_image(path: str) -> Image.Image:
 
 _ARCHIVES: dict[tuple[int, str], zipfile.ZipFile] = {}
 
+ONE_BOX = re.compile(r"^(?:<loc(\d{4})>){4}$")
+
+
+def box_fractions(target: str, size: tuple[int, int], input_px: int = 224) -> list[float]:
+    """One box's <loc> tokens (y0 x0 y1 x1 over the image padded to a square, as autolabel_prompts.loc_box writes them)
+    -> (x0, y0, x1, y1) fractions of the (w, h) image."""
+    y0, x0, y1, x1 = ((int(b) + 0.5) / 1024 * input_px for b in re.findall(r"<loc(\d{4})>", target))
+    w, h = size
+    scale = input_px / max(w, h)
+    pad_x, pad_y = (input_px - w * scale) / 2, (input_px - h * scale) / 2
+    return [
+        (x0 - pad_x) / (w * scale),
+        (y0 - pad_y) / (h * scale),
+        (x1 - pad_x) / (w * scale),
+        (y1 - pad_y) / (h * scale),
+    ]
+
+
+def identification(sample: dict, images: dict[str, np.ndarray]) -> tuple[dict[str, np.ndarray], str, str] | None:
+    """A "detect <name>" sample of one image and one box turned around: the box drawn on the image, IDENTIFY_PROMPT,
+    and the name as the target; None for any other sample."""
+    if len(images) != 1 or not sample["prompt"].startswith("detect ") or not ONE_BOX.match(sample["target"]):
+        return None
+    ((slot, image),) = images.items()
+    box = box_fractions(sample["target"], (image.shape[1], image.shape[0]))
+    drawn = rena_policy.draw_box(image, box)
+    return {slot: drawn}, rena_policy.IDENTIFY_PROMPT, sample["prompt"].removeprefix("detect ")
+
 
 class VLDataset(torch.utils.data.Dataset):
-    def __init__(self, root: pathlib.Path):
+    """A set's samples; with identify, that share of its one-box detect samples drawn as identifications instead (a
+    fresh draw each time, as AutolabelPrompt's)."""
+
+    def __init__(self, root: pathlib.Path, identify: float = 0.0):
         self._root = root
+        self._identify = identify
         self.samples = [json.loads(line) for line in (root / "samples.jsonl").read_text().splitlines() if line]
 
     def __len__(self) -> int:
@@ -52,6 +85,10 @@ class VLDataset(torch.utils.data.Dataset):
             slot: np.asarray(open_image(os.path.normpath(self._root / path)).convert("RGB"))
             for slot, path in paths.items()
         }
+        turned = identification(sample, images) if self._identify else None
+        if turned is not None and np.random.default_rng().random() < self._identify:
+            images, prompt, target = turned
+            return {"image": images, "prompt": prompt, "annotation": target}
         return {"image": images, "prompt": sample["prompt"], "annotation": sample["target"]}
 
 
@@ -75,6 +112,7 @@ class VLInputs(transforms.DataTransformFn):
             "actions": np.zeros((self.action_horizon, self.action_dim), np.float32),
             "task_stage": np.int32(0),
             "action_loss_mask": np.False_,
+            "stage_loss_mask": np.False_,
             "drop_state": True,
             "prompt": data["prompt"],
             "annotation": data["annotation"],

@@ -188,3 +188,60 @@ def test_with_the_state_in_the_prompt_only_frames_whose_prompt_leaves_it_out_kee
     assert [g["annotation"] for g in gated if g["drop_state"]] == [p["annotation"] for p in plain if p["drop_state"]]
     assert any(g["annotation"] for g in gated)
     assert any(not g["drop_state"] for g in gated)
+
+
+def _held_labels(tmp_path):
+    rec = _labels()
+    rec["skills"][0]["done"], rec["skills"][1]["done"] = 60, 100
+    labels = tmp_path / "autolabel.jsonl"
+    labels.write_text(json.dumps(rec) + "\n")
+    return labels
+
+
+def test_identification_frames_box_the_skill_target_ask_its_name_and_leave_every_other_prompt_as_it_was(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+
+    def outs(identify):
+        prompter = rena_policy.AutolabelPrompt(
+            str(labels),
+            boxes_in="image",
+            annotate=True,
+            state_in_prompt=True,
+            state_dropout=1.0,
+            seed=0,
+            identify=identify,
+        )
+        return [prompter({"episode_index": 3, "frame_index": f, "prompt": "task"}) for f in range(0, 90, 3)]
+
+    plain, mixed = outs(0.0), outs(0.5)
+    asked = [m for m in mixed if m.get("identify_only")]
+    assert asked
+    assert len(asked) < len(mixed)
+    for m in asked:
+        assert m["prompt"] == rena_policy.IDENTIFY_PROMPT
+        assert m["target_boxes"]
+        assert set(m["target_boxes"]) <= {"image_0", "image_1"}
+        assert m["annotation"] in {"white plush lamb toy", "cardboard box", "plush toy", "box"}
+    kept = [(p, m) for p, m in zip(plain, mixed, strict=True) if not m.get("identify_only")]
+    assert all(p == m for p, m in kept)
+
+
+def test_frames_holding_the_object_can_be_prompted_to_pick_and_then_train_only_the_stage(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", annotate=True, pick_when_holding=1.0, seed=0)
+    out = {f: prompter({"episode_index": 3, "frame_index": f, "prompt": "task"}) for f in (30, 70, 95, 120)}
+    assert not out[30].get("stage_only")
+    assert not out[120].get("stage_only")
+    for f in (70, 95):
+        assert out[f]["stage_only"]
+        assert out[f]["prompt"] in {"pick white plush lamb toy", "pick plush toy"}
+        assert out[f]["annotation"] == ""
+
+    inputs = rena_policy.RenaInputs()
+    example = rena_policy.make_rena_example() | {"actions": np.zeros((4, 7), np.float32)}
+    held, asked = inputs(example | {"stage_only": True}), inputs(example | {"identify_only": True})
+    assert (bool(held["action_loss_mask"]), bool(held["stage_loss_mask"])) == (False, True)
+    assert (bool(asked["action_loss_mask"]), bool(asked["stage_loss_mask"])) == (False, False)
+    assert (bool(inputs(example)["action_loss_mask"]), bool(inputs(example)["stage_loss_mask"])) == (True, True)

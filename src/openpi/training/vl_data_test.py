@@ -94,3 +94,18 @@ def test_a_packed_set_reads_its_images_from_its_zip_including_from_its_held_out_
         image = vl_data.VLDataset(root)[0]["image"]["base_0_rgb"]
         assert image.shape == (10, 12, 3)
         assert 110 < image.mean() < 130
+
+
+def test_a_detect_sample_turned_into_an_identification_draws_its_own_box_and_asks_its_name():
+    from autolabel_prompts import loc_box
+
+    image = np.full((480, 640, 3), 100, np.uint8)
+    box = [0.25, 0.5, 0.5, 0.75]
+    sample = {"prompt": "detect red mug", "target": loc_box(box, (640, 480), 224)}
+    np.testing.assert_allclose(vl_data.box_fractions(sample["target"], (640, 480)), box, atol=0.01)
+    images, prompt, target = vl_data.identification(sample, {"base_0_rgb": image})
+    assert (prompt, target) == ("identify the boxed object", "red mug")
+    drawn = images["base_0_rgb"] != image
+    ys, xs = np.nonzero(drawn.any(-1))
+    np.testing.assert_allclose([xs.min() / 640, ys.min() / 480, xs.max() / 640, ys.max() / 480], box, atol=0.01)
+    assert vl_data.identification({"prompt": "point to the cup", "target": "<loc0001><loc0002>"}, {"x": image}) is None
