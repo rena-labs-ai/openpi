@@ -105,6 +105,8 @@ class DataConfig:
     vl_share: float = 0.0
     # Each vision-language dataset's weight within vl_share; even when empty.
     vl_weights: Sequence[float] = ()
+    # The share of the vision-language datasets' one-box detect samples asked as identifications (vl_data.VLDataset).
+    vl_identify: float = 0.0
 
     # Only used for RLDS data loader (ie currently only used for DROID).
     rlds_data_dir: str | None = None
@@ -400,6 +402,12 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     vl_datasets: Sequence[str] = ()
     vl_share: float = 0.0
     vl_weights: Sequence[float] = ()
+    # The share of identification samples, among the robot frames that learn an annotation and the vision-language
+    # datasets' detect samples alike: the target's box drawn on, rena_policy.IDENTIFY_PROMPT, its name to learn.
+    identify: float = 0.0
+    # The share of a pick-and-place recording's frames holding its object that are prompted with the pick skill and
+    # train the stage head alone (rena_policy.AutolabelPrompt.pick_when_holding).
+    pick_when_holding: float = 0.0
     action_sequence_keys: Sequence[str] = ("action",)
 
     @property
@@ -444,6 +452,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     boxes_in=self.boxes_in,
                     annotate=targets,
                     state_in_prompt=model_config.discrete_state_input,
+                    identify=self.identify if targets else 0.0,
+                    pick_when_holding=self.pick_when_holding,
                 ),
                 *([rena_policy.SplitPrevAction()] if command else []),
             ]
@@ -482,6 +492,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             vl_datasets=self.vl_datasets,
             vl_share=self.vl_share,
             vl_weights=self.vl_weights,
+            vl_identify=self.identify if targets else 0.0,
         )
 
 
@@ -809,6 +820,18 @@ ARGUS_SCENE_DIVERSITY = {
 }
 
 
+def _rena_identify(name: str) -> TrainConfig:
+    """pi05_rena_tor_cotrain_argus_allcams_det with identification samples and stage-only pick prompts while the object
+    is held (LeRobotRenaDataConfig.identify, pick_when_holding), and identification holdouts of the Toronto and random
+    holdout detect frames (scripts/prepare_vl_data.py --source identify)."""
+    config = _rena_argus(name, batch_size=32, inventory_boxes=True, all_cameras=True)
+    return dataclasses.replace(
+        config,
+        data=dataclasses.replace(config.data, identify=0.25, pick_when_holding=0.25),
+        language_holdouts=(*config.language_holdouts, "vl/rena_identify_toronto", "vl/rena_identify_holdout"),
+    )
+
+
 def _rena_argus(name: str, *, batch_size: int, inventory_boxes: bool = False, all_cameras: bool = False) -> TrainConfig:
     """pi05_rena_tor_cotrain with half its VL share on the Argus sets, each weighted by ARGUS_SCENE_DIVERSITY, their
     held-out episodes' targets scored. With all_cameras, the sets filmed by several cameras show all of them per
@@ -1122,6 +1145,10 @@ _CONFIGS = [
     _rena_argus("pi05_rena_tor_cotrain_argus", batch_size=32),
     _rena_argus("pi05_rena_tor_cotrain_argus_bs64", batch_size=64),
     _rena_argus("pi05_rena_tor_cotrain_argus_allcams_det", batch_size=32, inventory_boxes=True, all_cameras=True),
+    # pi05_rena_tor_cotrain_argus_allcams_det with a quarter of the box-predicting samples (robot annotations and the
+    # vision-language detect sets) asked the other way round, to name the boxed object, and the stage head taught that
+    # a robot told to pick has picked once it holds the object; the held-out frames' identifications scored
+    _rena_identify("pi05_rena_tor_cotrain_argus_identify"),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
