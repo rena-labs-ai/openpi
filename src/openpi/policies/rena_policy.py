@@ -188,17 +188,30 @@ class AutolabelPrompt(transforms.DataTransformFn):
     # Of the frames a pick-and-place recording holds its object on (pick done, place not), the share prompted with the
     # pick skill, as a robot asked to pick is until it stops, that train the stage head alone: picked_placing.
     pick_when_holding: float = 0.0
+    # autolabel_prompts.Mix fields to set instead of its defaults, as (name, value) pairs.
+    prompt_mix: tuple[tuple[str, float], ...] = ()
+    # A JSON beside the labels, {episode_index: {"object": class, "container": class}}: the instruction-level classes
+    # of recordings whose instruction gives none (rena-al class_fix.py), used wherever the prompts name by class.
+    classes_path: str | None = None
 
     @functools.cached_property
     def _records(self) -> dict[int, dict]:
         lines = pathlib.Path(self.labels_path).read_text().splitlines()
-        return {(rec := json.loads(line))["episode_index"]: rec for line in lines}
+        fixed = json.loads(pathlib.Path(self.classes_path).read_text()) if self.classes_path else {}
+        records = {}
+        for line in lines:
+            rec = json.loads(line)
+            if (classes := fixed.get(str(rec["episode_index"]))) is not None:
+                rec["classes"] = classes
+            records[rec["episode_index"]] = rec
+        return records
 
     @property
     def mix(self):
         from autolabel_prompts import Mix
 
-        return Mix(skill=Mix.skill + Mix.boxes, boxes=0.0) if self.boxes_in == "none" else Mix()
+        mix = Mix(skill=Mix.skill + Mix.boxes, boxes=0.0) if self.boxes_in == "none" else Mix()
+        return dataclasses.replace(mix, **dict(self.prompt_mix))
 
     def __call__(self, data: dict) -> dict:
         from autolabel_prompts import sample

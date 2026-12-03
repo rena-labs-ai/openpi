@@ -408,6 +408,11 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # The share of a pick-and-place recording's frames holding its object that are prompted with the pick skill and
     # train the stage head alone (rena_policy.AutolabelPrompt.pick_when_holding).
     pick_when_holding: float = 0.0
+    # autolabel_prompts.Mix fields to set instead of its defaults, as (name, value) pairs (AutolabelPrompt.prompt_mix).
+    prompt_mix: tuple[tuple[str, float], ...] = ()
+    # Name by class from meta/instruction_classes.json too, where a recording's instruction gives none, and leave out the
+    # recordings with no class either way, so a prompt that names by class never falls back to argus's precise names.
+    instruction_classes: bool = False
     action_sequence_keys: Sequence[str] = ("action",)
 
     @property
@@ -427,6 +432,10 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         if split is not None and self.drop_stepped and self.split == "train":
             kept = split["train"] | split["holdout"] if episodes is None else episodes
             episodes = kept - rena_stepped.stepped_episodes(self.dataset_dir)
+        classes = self.dataset_dir / "meta/instruction_classes.json" if self.instruction_classes else None
+        if split is not None and classes is not None:
+            kept = set().union(*split.values()) if episodes is None else episodes
+            episodes = kept & classed_episodes(labels, classes)
         command = self.anchor == "command"
         targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
         fast = targets and model_config.fast_targets
@@ -454,6 +463,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     state_in_prompt=model_config.discrete_state_input,
                     identify=self.identify if targets else 0.0,
                     pick_when_holding=self.pick_when_holding,
+                    prompt_mix=self.prompt_mix,
+                    classes_path=None if classes is None else str(classes),
                 ),
                 *([rena_policy.SplitPrevAction()] if command else []),
             ]
@@ -498,6 +509,22 @@ class LeRobotRenaDataConfig(DataConfigFactory):
 
 # The Toronto office's robots, rena_06 and rena_08 (rena-dev/robots.yaml).
 TORONTO = ("deployment/01KSMZ6GX7YB9T9TBA54R7GD2C", "deployment/01KW2PT72APBHHTCN8KT3FWR8T")
+
+
+def classed_episodes(labels_path: pathlib.Path, classes_path: pathlib.Path) -> set[int]:
+    """The episodes whose object, and container where they place, have an instruction-level class: from the
+    instruction (autolabel_prompts.class_names) or fixed in classes_path."""
+    from autolabel_prompts import class_names
+
+    fixed = json.loads(classes_path.read_text())
+    out = set()
+    for line in labels_path.read_text().splitlines():
+        rec = json.loads(line)
+        classes = fixed.get(str(rec["episode_index"])) or class_names(rec)
+        places = any(sk["name"] == "place" for sk in rec["skills"])
+        if classes.get("object") and (classes.get("container") or not places):
+            out.add(rec["episode_index"])
+    return out
 
 
 def rena_split(labels_path: pathlib.Path | str, site: Sequence[str] = ()) -> dict[str, set[int]]:

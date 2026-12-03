@@ -245,3 +245,54 @@ def test_frames_holding_the_object_can_be_prompted_to_pick_and_then_train_only_t
     assert (bool(held["action_loss_mask"]), bool(held["stage_loss_mask"])) == (False, True)
     assert (bool(asked["action_loss_mask"]), bool(asked["stage_loss_mask"])) == (False, False)
     assert (bool(inputs(example)["action_loss_mask"]), bool(inputs(example)["stage_loss_mask"])) == (True, True)
+
+
+def _ablation_labels(tmp_path):
+    """Recording 3's instruction gives its classes; recording 4's argus doubts, so its classes come from the fixed file;
+    recording 5's argus doubts and nothing fixes it."""
+    doubted = {"argus": {"matches_given": False, "issues": [{"category": "instruction_mismatch"}]}}
+    recs = [
+        _labels() | {"argus": {"matches_given": True, "issues": []}},
+        _labels() | doubted | {"episode_index": 4, "instruction": "pick lamb and place in box"},
+        _labels() | doubted | {"episode_index": 5},
+    ]
+    labels = tmp_path / "autolabel.jsonl"
+    labels.write_text("".join(json.dumps(r) + "\n" for r in recs))
+    classes = tmp_path / "instruction_classes.json"
+    classes.write_text(json.dumps({"4": {"object": "toy", "container": "bin"}}))
+    return labels, classes
+
+
+@pytest.mark.parametrize(
+    ("class_names", "episode", "expected"),
+    [(1.0, 3, "pick plush toy"), (1.0, 4, "pick toy"), (0.0, 4, "pick white plush lamb toy")],
+)
+def test_ablation_prompts_name_the_target_only_as_asked(tmp_path, class_names, episode, expected):
+    pytest.importorskip("autolabel_prompts")
+    labels, classes = _ablation_labels(tmp_path)
+    mix = (("task", 0.0), ("skill", 1.0), ("boxes", 0.0), ("class_names", class_names))
+    prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", prompt_mix=mix, classes_path=str(classes))
+    outs = [prompter({"episode_index": episode, "frame_index": 30, "prompt": "task"}) for _ in range(100)]
+    assert {o["prompt"] for o in outs} == {expected}
+    assert not any(o["target_boxes"] for o in outs)
+
+
+def test_box_ablation_draws_the_target_on_most_frames_and_often_leaves_it_nameless(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels, classes = _ablation_labels(tmp_path)
+    mix = (("task", 0.0), ("skill", 0.1), ("boxes", 0.9), ("nameless", 0.5), ("class_names", 1.0))
+    prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", prompt_mix=mix, classes_path=str(classes))
+    outs = [prompter({"episode_index": 3, "frame_index": 30, "prompt": "task"}) for _ in range(1000)]
+    boxed = [o for o in outs if o["target_boxes"]]
+    assert {o["prompt"] for o in outs} == {"pick plush toy", "pick object"}
+    assert 0.85 < len(boxed) / len(outs) < 0.95
+    assert 0.4 < sum(o["prompt"] == "pick object" for o in boxed) / len(boxed) < 0.6
+    assert all(o["target_boxes"] for o in outs if o["prompt"] == "pick object")
+
+
+def test_only_recordings_with_a_class_for_what_they_pick_and_place_are_kept(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    from openpi.training.config import classed_episodes
+
+    labels, classes = _ablation_labels(tmp_path)
+    assert classed_episodes(labels, classes) == {3, 4}

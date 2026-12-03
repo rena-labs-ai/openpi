@@ -66,7 +66,10 @@ def task_text(rec: dict) -> str:
 
 def class_names(rec: dict) -> dict[str, str]:
     """The object and container by class, from the recording's instruction ("pick Plush Toys and place in Basket" ->
-    plush toy, basket); none where argus doubts the instruction or it does not parse."""
+    plush toy, basket); none where argus doubts the instruction or it does not parse. A record's own "classes" (set by
+    whoever loads the labels, from classes fixed for such recordings) take their place."""
+    if "classes" in rec:
+        return rec["classes"]
     argus = rec.get("argus") or {}
     if argus.get("matches_given") is not True or any(i.get("category") == "instruction_mismatch"
                                                      for i in argus.get("issues") or []):
