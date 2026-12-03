@@ -859,6 +859,31 @@ def _rena_identify(name: str) -> TrainConfig:
     )
 
 
+def _rena_ablation(name: str, *, boxes: bool, names: Literal["class", "argus"]) -> TrainConfig:
+    """A LoRA flow-only policy on v4_interp (Toronto held out, command-anchored chunks, the state in the prompt left out
+    of a fifth of them) prompted with one kind of conditioning, to ablate it: skill prompts only, never the task, naming
+    the target by the instruction's class ("pick plush toy") or argus's name ("pick pink plush hedgehog toy"), and with
+    boxes, the target's box drawn on nine frames in ten, half of those naming it "object" so the box alone tells it
+    apart. Every arm trains on the same recordings: those with an instruction-level class."""
+    config = _rena(
+        name,
+        state=True,
+        boxes_in="image",
+        split="train",
+        anchor="command",
+        action_norm="per_timestep",
+        repo_id="rena/rena_autolabel_v4_interp",
+        site_holdout=TORONTO,
+        lora=True,
+    )
+    mix = {"task": 0.0, "class_names": 1.0 if names == "class" else 0.0}
+    mix |= {"skill": 0.1, "boxes": 0.9, "nameless": 0.5} if boxes else {"skill": 1.0, "boxes": 0.0}
+    return dataclasses.replace(
+        config,
+        data=dataclasses.replace(config.data, prompt_mix=tuple(mix.items()), instruction_classes=True),
+    )
+
+
 def _rena_argus(name: str, *, batch_size: int, inventory_boxes: bool = False, all_cameras: bool = False) -> TrainConfig:
     """pi05_rena_tor_cotrain with half its VL share on the Argus sets, each weighted by ARGUS_SCENE_DIVERSITY, their
     held-out episodes' targets scored. With all_cameras, the sets filmed by several cameras show all of them per
@@ -1203,6 +1228,11 @@ _CONFIGS = [
         vl_weights=(0.45, 0.24, 0.24, 0.07),
         lora=True,
     ),
+    # The conditioning ablation: the instruction's coarse class alone, with boxes, argus's precise names, and both
+    _rena_ablation("pi05_rena_tor_lora_ablate_class", boxes=False, names="class"),
+    _rena_ablation("pi05_rena_tor_lora_ablate_class_boxes", boxes=True, names="class"),
+    _rena_ablation("pi05_rena_tor_lora_ablate_argus", boxes=False, names="argus"),
+    _rena_ablation("pi05_rena_tor_lora_ablate_argus_boxes", boxes=True, names="argus"),
     #
     # Fine-tuning Aloha configs.
     #
