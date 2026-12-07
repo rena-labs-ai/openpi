@@ -235,9 +235,11 @@ class AutolabelPrompt(transforms.DataTransformFn):
     @functools.cached_property
     def _inventory(self) -> dict[int, list[dict]]:
         """Each episode's inventory moments (scripts/prepare_rena_inventory.py), from inventory.jsonl beside the labels;
-        none when it is missing."""
+        none when it is missing, unless a task that only grounds inventory moments is asked for."""
         path = pathlib.Path(self.labels_path).with_name("inventory.jsonl")
         if not path.exists():
+            if self.tasks.get("swap") or self.tasks.get("detect"):
+                raise FileNotFoundError(f"{path}: swap and detect need it (scripts/prepare_rena_inventory.py)")
             return {}
         return {(line := json.loads(text))["episode_index"]: line["moments"] for text in path.read_text().splitlines()}
 

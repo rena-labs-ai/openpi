@@ -294,7 +294,12 @@ def test_frames_no_task_fits_keep_the_prompt_they_had_without_tasks(tmp_path):
     frames = range(10, 60, 3)
     assert _tasked(labels, {"swap": 1.0}, frames) == _tasked(labels, {}, frames)
     labels.with_name("inventory.jsonl").unlink()
-    assert not _tasked(labels, {"swap": 1.0}, (3,))[3].get("language_only")
+    with pytest.raises(FileNotFoundError, match="inventory.jsonl"):
+        _tasked(labels, {"swap": 1.0}, (3,))
+    # the skill target alone, without the inventory
+    assert _tasked(labels, {"overlay": 1.0}, (30,))[30]["annotation"] == (
+        "Wrist: <loc0204><loc0102><loc0281><loc0204>; white plush lamb toy"
+    )
 
 
 def test_tasks_that_cannot_be_built_are_refused():
