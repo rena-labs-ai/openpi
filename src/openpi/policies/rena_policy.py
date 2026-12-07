@@ -208,7 +208,12 @@ def annotation(
         parts.append(seen)
     if prompt not in (skill_text(sk, names=names), skill_text(sk)):
         obj, container = ((names or {}).get(k, sk.get(k)) for k in ("object", "container"))
-        parts.append(f"pick up the {obj}" if sk["name"] == "pick" else f"place the {obj} in the {container}")
+        if sk["name"] == "pick":
+            parts.append(f"pick up the {obj}")
+        elif sk["name"] == "place":
+            parts.append(f"place the {obj} in the {container}")
+        else:
+            parts.append(f"{sk['name']} the {container}")
     t = frame / rec["fps"]
     timeline = (rec.get("argus_labels") or {}).get("timeline") or []
     if row := next((r for r in timeline if r["start_s"] <= t < r["end_s"]), None):

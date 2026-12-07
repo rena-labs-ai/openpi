@@ -1,7 +1,8 @@
 """Training prompts from a recording's labels (labels.json, see join_argus.py): one sampled per frame each time the frame
 is drawn, as steerable-policies-bridge samples its commands, so a frame trains under every level of the same skill.
 
-    task         "pick money roll plush toy and place in black bin", or the recording's instruction
+    task         "pick money roll plush toy and place in black bin", or the recording's instruction; a relabelled
+                 recording's are argus's summary and its simple_instruction ("close drawer")
     skill        "pick money roll plush toy"
     skill+boxes  "pick money roll plush toy at Right: <loc..><loc..><loc..><loc..> Wrist: <loc..>..."
 
@@ -61,7 +62,7 @@ def task_text(rec: dict) -> str:
     by = {sk["name"]: sk for sk in rec["skills"]}
     if "pick" in by and "place" in by:
         return compose("pick_and_place", by["pick"]["object"], by["place"]["container"])
-    return skill_text(by.get("pick") or by["place"])
+    return skill_text(rec["skills"][0])
 
 
 def class_names(rec: dict) -> dict[str, str]:
@@ -82,7 +83,7 @@ def skill_text(sk: dict, nameless: bool = False, names: dict[str, str] | None = 
     obj, container = ((names or {}).get(k, sk.get(k)) for k in ("object", "container"))
     if sk["name"] == "pick":
         return compose("pick", "object" if nameless else obj)
-    return compose("place", obj, "container" if nameless else container)
+    return compose(sk["name"], obj, "container" if nameless else container)
 
 
 def boxes_at(sk: dict, frame: int, copy: str) -> dict[str, dict | None]:
@@ -102,7 +103,8 @@ def sample(rec: dict, frame: int, rng: np.random.Generator, mix: Mix = Mix()) ->
         return rec["instruction"], {}
     kind = rng.choice(["task", "skill", "boxes"], p=[mix.task, mix.skill, mix.boxes])
     if kind == "task":
-        return (task_text(rec) if rng.random() < 0.5 else rec["instruction"]), {}
+        short = rec.get("simple_instruction") or task_text(rec)
+        return (short if rng.random() < 0.5 else rec["instruction"]), {}
     names = class_names(rec) if rng.random() < mix.class_names else None
     if kind == "skill":
         return skill_text(sk, names=names), {}
