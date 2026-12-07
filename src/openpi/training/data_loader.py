@@ -339,10 +339,7 @@ def create_torch_data_loader(
     if data_config.vl_datasets:
         dataset = _vl_data.MixedDataset(
             dataset,
-            [
-                vl_dataset(name, data_config, action_horizon, data_config.vl_overlay)
-                for name in data_config.vl_datasets
-            ],
+            [vl_dataset(name, data_config, action_horizon, data_config.vl_overlay) for name in data_config.vl_datasets],
             data_config.vl_share,
             seed,
             list(data_config.vl_weights),
