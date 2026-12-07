@@ -816,7 +816,8 @@ COTRAIN_VL_DATASETS = ("vl/refcoco", "vl/robopoint_object", "vl/robopoint_region
 # Each Argus set (scripts/prepare_argus_data.py) by the Vendi score of SigLIP embeddings of one frame per episode,
 # over 79 episodes each: the effective number of distinct scenes it shows (rena-al argus_scene_diversity.py).
 # The Argus sets filmed by several cameras: a scene camera and a wrist camera per arm, or a camera per gripper.
-ARGUS_MULTI_CAMERA = ("abc130k", "fastumi", "habit", "molmo", "realomin")
+# galaxea's labels are CC BY-NC-SA: for experiments only, to drop before training a production model.
+ARGUS_MULTI_CAMERA = ("abc130k", "fastumi", "galaxea", "habit", "molmo", "realomin")
 ARGUS_SCENE_DIVERSITY = {
     "openaoe": 7.6,
     "genhumanego": 6.0,
@@ -827,6 +828,76 @@ ARGUS_SCENE_DIVERSITY = {
     "molmo": 2.7,
     "habit": 2.3,
 }
+
+
+# Each Pantheon set's weight within the grounding configs' Pantheon share (galaxea: experiments only, as above).
+PANTHEON_WEIGHTS = {
+    "molmo": 0.27,
+    "realomin": 0.18,
+    "abc130k": 0.12,
+    "galaxea": 0.12,
+    "habit": 0.08,
+    "fastumi": 0.07,
+    "openaoe": 0.05,
+    "genhumanego": 0.05,
+    "egocentric100k": 0.05,
+}
+# The grounding configs' robot-frame prompts: mostly box prompts, as the deployed grounder sends them, of which more
+# name the target by its box alone.
+GROUNDING_MIX = Mix(task=0.05, skill=0.15, boxes=0.80, nameless=0.375)
+# The deployed grounder boxes the target on the wrist camera in every eval trial, on the right 92% and the left 76%.
+GROUNDING_BOX_DROPOUT = {"image_0": 0.15, "image_2": 0.15, "image_1": 0.05}
+# Tuned by scripts/rena_prompt_shares.py: overlay fits 89% of the robot frames and detect 8%, for 3% and 2% of all
+# training samples; swap fits 1%, too few for 2% of all samples, so it takes the rest of the draw.
+GROUNDING_TASKS = {"overlay": 0.037, "swap": 0.688, "detect": 0.274}
+# The grounding tasks' held-out frames (scripts/prepare_dense_data.py tasks).
+GROUNDING_HOLDOUTS = tuple(
+    f"vl/rena_{task}_{part}" for task in ("swap", "overlay", "mvdetect") for part in ("toronto", "holdout")
+)
+
+
+def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
+    """pi05_rena_tor_cotrain_argus_identify's recipe for grounding: the robot frames mostly prompted with boxes, some
+    cameras' boxes left out as the deployed grounder misses them, and a few frames teaching the backbone to locate
+    objects (rena_policy.TASKS); the VL share on boxes with names (Pantheon's and our episodes' dense inventory boxes,
+    RoboRefIt, RefCOCO), 30% of them asked as overlays, beside the Pantheon subtask sets and RoboPoint's object
+    points. Within the VL share: Pantheon 40% (each set by PANTHEON_WEIGHTS, a quarter its subtask set and three
+    quarters its dense boxes), RoboRefIt and our dense boxes 20% each, RoboPoint objects and RefCOCO 10% each."""
+    pantheon = {}
+    for d, w in PANTHEON_WEIGHTS.items():
+        multi = d in ARGUS_MULTI_CAMERA
+        share = 0.4 * w / sum(PANTHEON_WEIGHTS.values())
+        pantheon[f"vl/argus_{d}_allcams" if multi else f"vl/argus_{d}"] = share / 4
+        pantheon[f"vl/dense_{d}_mv" if multi else f"vl/dense_{d}"] = share * 3 / 4
+    vl = {"vl/roborefit_train": 0.2, "vl/dense_rena": 0.2, "vl/robopoint_object": 0.1, "vl/refcoco": 0.1} | pantheon
+    config = _rena(
+        name,
+        state=True,
+        boxes_in="image",
+        split="train",
+        anchor="command",
+        action_norm="per_timestep",
+        repo_id="rena/rena_autolabel_v4_interp",
+        site_holdout=TORONTO,
+        targets="cotrain",
+        vl_datasets=tuple(vl),
+        vl_share=0.1,
+        vl_weights=tuple(vl.values()),
+        lora=lora,
+    )
+    return dataclasses.replace(
+        config,
+        batch_size=32,
+        data=dataclasses.replace(
+            config.data,
+            prompt_mix=GROUNDING_MIX,
+            box_dropout=GROUNDING_BOX_DROPOUT,
+            tasks=GROUNDING_TASKS,
+            vl_overlay=0.3,
+            pick_when_holding=0.25,
+        ),
+        language_holdouts=(*GROUNDING_HOLDOUTS, *(f"{d}/val" for d in pantheon)),
+    )
 
 
 def _rena_identify(name: str) -> TrainConfig:
@@ -1158,6 +1229,11 @@ _CONFIGS = [
     # and name an outlined object, and the stage head taught that a robot told to pick has picked once it holds the
     # object; the held-out frames' identifications scored
     _rena_identify("pi05_rena_tor_cotrain_argus_identify"),
+    # pi05_rena_tor_cotrain_argus_identify reworked for grounding: box prompts with cameras left out as the deployed
+    # grounder leaves them, robot-frame tasks that locate the outlined, a named or another object, and VL boxes of
+    # objects named in manipulation scenes; then with the backbone's language model trained through LoRA
+    _rena_grounding("pi05_rena_tor_cotrain_grounding"),
+    _rena_grounding("pi05_rena_tor_cotrain_grounding_lora", lora=True),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
