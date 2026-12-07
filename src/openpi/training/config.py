@@ -903,12 +903,13 @@ def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
 def _rena_identify(name: str) -> TrainConfig:
     """pi05_rena_tor_cotrain_argus_allcams_det with overlay samples (about a twentieth of the robot frames and a quarter
     of the VL boxes) and stage-only pick prompts while the object is held (LeRobotRenaDataConfig.tasks, vl_overlay,
-    pick_when_holding), and the identification holdouts of the Toronto and random holdout detect frames."""
+    pick_when_holding), the overlays' held-out frames scored. Its runs before overlays replaced identification (8a5047e)
+    learned to name a boxed object instead, scored on vl/rena_identify_*."""
     config = _rena_argus(name, batch_size=32, inventory_boxes=True, all_cameras=True)
     return dataclasses.replace(
         config,
         data=dataclasses.replace(config.data, tasks={"overlay": 0.05}, vl_overlay=0.25, pick_when_holding=0.25),
-        language_holdouts=(*config.language_holdouts, "vl/rena_identify_toronto", "vl/rena_identify_holdout"),
+        language_holdouts=(*config.language_holdouts, "vl/rena_overlay_toronto", "vl/rena_overlay_holdout"),
     )
 
 
@@ -1227,7 +1228,7 @@ _CONFIGS = [
     _rena_argus("pi05_rena_tor_cotrain_argus_allcams_det", batch_size=32, inventory_boxes=True, all_cameras=True),
     # pi05_rena_tor_cotrain_argus_allcams_det with some robot frames and VL boxes asked the other way round, to locate
     # and name an outlined object, and the stage head taught that a robot told to pick has picked once it holds the
-    # object; the held-out frames' identifications scored
+    # object; the held-out frames' overlays scored
     _rena_identify("pi05_rena_tor_cotrain_argus_identify"),
     # pi05_rena_tor_cotrain_argus_identify reworked for grounding: box prompts with cameras left out as the deployed
     # grounder leaves them, robot-frame tasks that locate the outlined, a named or another object, and VL boxes of
