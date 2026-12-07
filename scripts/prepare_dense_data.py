@@ -1,0 +1,319 @@
+"""Vision-language "detect <name>" sets (training.vl_data) from rena-al's dense inventory boxes (argus_track/dense: names
+from each episode's inventory boxed by two agreeing detectors at 0.5 fps on every camera, and the moments a name is
+matched across cameras), and held-out sets of the robot frames' grounding tasks. Frames are decoded from the videos
+argus_track/dense_items.jsonl names, at the frame the detectors saw, and saved with their longest side at most
+--max-side pixels. Every sample gives its "name" and "boxes", so training can ask it as an overlay (vl_data.overlay).
+
+    # our episodes' boxes, one image each, on rena_split's train part only
+    uv run scripts/prepare_dense_data.py rena --dense DENSE --items ITEMS --videos AUTOLABEL_DATA \
+        --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v4 --out $HF_LEROBOT_HOME/vl/dense_rena
+    # a Pantheon set's boxes, one image each (the one-camera human sets)
+    uv run scripts/prepare_dense_data.py single --set openaoe --dense DENSE --items ITEMS --videos ~/vl-data \
+        --out $HF_LEROBOT_HOME/vl/dense_openaoe
+    # a Pantheon set's multi-view moments, every camera a sample's image in its slot
+    uv run scripts/prepare_dense_data.py multiview --set molmo --dense DENSE --items ITEMS --videos ~/vl-data \
+        --out $HF_LEROBOT_HOME/vl/dense_molmo_mv
+    # the grounding tasks on our held-out and Toronto episodes, as training prompts them
+    uv run scripts/prepare_dense_data.py tasks --items ITEMS --videos AUTOLABEL_DATA \
+        --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v4 --out $HF_LEROBOT_HOME/vl
+
+A Pantheon set holds out one episode in twenty whole into OUT/val, by crc32 of its file as prepare_argus_data.py does,
+so the dense and the subtask sets hold out the same episodes.
+"""
+
+from concurrent.futures import ProcessPoolExecutor
+import json
+import pathlib
+import re
+import zlib
+
+from autolabel_prompts import Mix
+from autolabel_prompts import loc_box
+import av
+import numpy as np
+from PIL import Image
+from prepare_argus_data import camera_slots
+from prepare_argus_data import up_one
+from prepare_rena_inventory import source_key
+import tqdm
+import tyro
+
+from openpi.policies import rena_policy
+
+# The Pantheon cameras by slot, as a multi-view target names them.
+VIEWS = {"Scene": "base_0_rgb", "Left wrist": "left_wrist_0_rgb", "Right wrist": "right_wrist_0_rgb"}
+# The grounding tasks' held-out sets: rena_<name>_toronto and rena_<name>_holdout.
+TASK_SETS = {"swap": "swap", "overlay": "overlay", "detect": "mvdetect"}
+
+
+def askable(name: str) -> bool:
+    """A name that stands for one object: not one of several numbered copies ("water bottle 2") or told apart from like
+    objects by a parenthetical ("purple can (right)")."""
+    return "(" not in name and not re.search(r"\s\d+$", name)
+
+
+def stem(key: str) -> str:
+    return key.replace("/", "__")
+
+
+def frames_at(video: pathlib.Path, times: list[float]) -> dict[float, Image.Image]:
+    """The frame shown at each time (s), the first whose index / fps reaches it less half a frame, as rena-al's
+    dense_detect.py sampled the frames it boxed."""
+    want = sorted(set(times))
+    out, k = {}, 0
+    with av.open(str(video)) as container:
+        stream = container.streams.video[0]
+        fps = float(stream.average_rate)
+        for i, frame in enumerate(container.decode(stream)):
+            while k < len(want) and i / fps >= want[k] - 0.5 / fps:
+                out[want[k]] = frame.to_image()
+                k += 1
+            if k == len(want):
+                break
+    return out
+
+
+def save(image: Image.Image, out: pathlib.Path, name: str, max_side: int) -> tuple[str, tuple[int, int]]:
+    image = image.convert("RGB")
+    image.thumbnail((max_side, max_side))
+    image.save(out / "images" / name, quality=90)
+    return f"images/{name}", image.size
+
+
+def single_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list[dict]:
+    """One image per boxed (t, camera, name) of an episode: "detect <name>" and its box."""
+    key, videos, boxes, out, max_side = args
+    samples = []
+    for cam in sorted({b["cam"] for b in boxes}):
+        mine = [b for b in boxes if b["cam"] == cam]
+        frames = frames_at(videos[cam], [b["t"] for b in mine])
+        saved = {t: save(im, out, f"{stem(key)}_{cam}_{t:.1f}.jpg", max_side) for t, im in frames.items()}
+        for b in mine:
+            if b["t"] not in saved:
+                continue
+            path, size = saved[b["t"]]
+            samples.append(
+                {
+                    "image": path,
+                    "prompt": f"detect {b['name']}",
+                    "target": loc_box(b["box"], size, Mix.input_px),
+                    "name": b["name"],
+                    "boxes": {"image": b["box"]},
+                    "episode": key,
+                    "t": b["t"],
+                    "cam": cam,
+                }
+            )
+    return samples
+
+
+def multiview_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list[dict]:
+    """One sample per moment of an episode: every camera in its slot but those whose box of the name the others do not
+    agree with, "detect <name>", and its box on each agreeing camera in VIEWS order."""
+    key, videos, rows, out, max_side = args
+    slots = camera_slots(list(videos))
+    times = sorted({r["t"] for r in rows})
+    saved = {}  # (camera, t) -> (path, size)
+    for cam in slots:
+        for t, im in frames_at(videos[cam], times).items():
+            saved[(cam, t)] = save(im, out, f"{stem(key)}_{cam}_{t:.1f}.jpg", max_side)
+    samples = []
+    for r in rows:
+        shown = [c for c in slots if c not in r["suspect"] and (c, r["t"]) in saved]
+        boxes = {slots[c]: r["boxes"][c] for c in r["agree"] if c in shown}
+        if len(boxes) < 2:
+            continue
+        images = {slots[c]: saved[(c, r["t"])][0] for c in shown}
+        sizes = {slots[c]: saved[(c, r["t"])][1] for c in shown}
+        views = {name: slot for name, slot in VIEWS.items() if slot in images}
+        samples.append(
+            {
+                "images": images,
+                "prompt": f"detect {r['name']}",
+                "target": rena_policy.views(boxes, sizes, views.items()),
+                "name": r["name"],
+                "boxes": boxes,
+                "views": views,
+                "episode": key,
+                "t": r["t"],
+            }
+        )
+    return samples
+
+
+def task_job(args: tuple[int, dict, list[tuple[int, dict]], pathlib.Path, int]) -> list[dict]:
+    """The episode's frames as the grounding task prompted them: every camera in its slot (rena_policy.CAMERAS), the
+    boxes the task outlines drawn on, as RenaInputs draws them."""
+    episode, videos, prompted, out, max_side = args
+    slot_of = {cam: slot for slot, cam in rena_policy.CAMERAS.items()}
+    frames = {cam: frames_at(videos[cam], [f / 25 for f, _ in prompted]) for cam in slot_of}
+    samples = []
+    for frame, data in prompted:
+        if any(frame / 25 not in frames[cam] for cam in slot_of):
+            continue
+        images = {}
+        for cam, slot in slot_of.items():
+            image = np.asarray(frames[cam][frame / 25].convert("RGB"))
+            if cam in data["target_boxes"]:
+                image = rena_policy.draw_box(image, data["target_boxes"][cam])
+            images[slot] = save(Image.fromarray(image), out, f"{episode:05d}_{frame:05d}_{cam}.jpg", max_side)[0]
+        samples.append(
+            {"images": images, "prompt": data["prompt"], "target": data["annotation"], "episode_index": episode}
+            | {"frame": frame}
+        )
+    return samples
+
+
+def run(job, jobs: list, workers: int) -> list[list[dict]]:
+    with ProcessPoolExecutor(workers) as ex:
+        return list(tqdm.tqdm(ex.map(job, jobs), total=len(jobs)))
+
+
+def write(out: pathlib.Path, samples: list[dict], val: list[dict] | None = None) -> None:
+    (out / "samples.jsonl").write_text("".join(json.dumps(s) + "\n" for s in samples))
+    if val is not None:
+        (out / "val").mkdir(exist_ok=True)
+        (out / "val" / "samples.jsonl").write_text("".join(json.dumps(up_one(s)) + "\n" for s in val))
+    print(f"{len(samples)} samples" + ("" if val is None else f", {len(val)} held out") + f" -> {out}")
+
+
+def items_of(items: pathlib.Path, kind: str, videos: pathlib.Path) -> dict[str, dict]:
+    """Each episode's videos by camera, rena's under the autolabel data folder, the Pantheon sets' under vl-data."""
+    out = {}
+    for line in items.read_text().splitlines():
+        it = json.loads(line)
+        if it["kind"] == kind:
+            out[it["key"]] = {c: videos / p.removeprefix("rena/") for c, p in it["videos"].items()}
+    return out
+
+
+def held_out(key: str) -> bool:
+    """Whether prepare_argus_data.py holds the Pantheon episode out: crc32 of its file, one in twenty."""
+    return zlib.crc32(f"{key.split('/', 1)[1]}.json".encode()) % 20 == 0
+
+
+def boxed(path: pathlib.Path) -> list[dict]:
+    return [b for b in json.loads(path.read_text())["boxes"] if askable(b["name"])]
+
+
+def rena(
+    dense: pathlib.Path,
+    items: pathlib.Path,
+    videos: pathlib.Path,
+    dataset: pathlib.Path,
+    out: pathlib.Path,
+    max_side: int = 448,
+    workers: int = 22,
+) -> None:
+    """vl/dense_rena: every boxed (t, camera, name) of our episodes in rena_split's train part (no holdout, no
+    Toronto), one image each."""
+    from openpi.training import config
+
+    labels = dataset / "meta/autolabel.jsonl"
+    train = config.rena_split(labels, config.TORONTO)["train"]
+    episode = {(r := json.loads(line))["source_key"]: r["episode_index"] for line in labels.read_text().splitlines()}
+    (out / "images").mkdir(parents=True, exist_ok=True)
+    jobs = [
+        (key, vids, boxed(dense / "boxes/rena" / f"{stem(key)}.json"), out, max_side)
+        for key, vids in sorted(items_of(items, "rena", videos).items())
+        if episode.get(source_key(key)) in train and (dense / "boxes/rena" / f"{stem(key)}.json").exists()
+    ]
+    write(out, [s for samples in run(single_job, jobs, workers) for s in samples])
+
+
+def single(
+    set: str,
+    dense: pathlib.Path,
+    items: pathlib.Path,
+    videos: pathlib.Path,
+    out: pathlib.Path,
+    max_side: int = 448,
+    workers: int = 22,
+) -> None:
+    """vl/dense_<set>: every boxed (t, camera, name) of a Pantheon set, one image each."""
+    (out / "images").mkdir(parents=True, exist_ok=True)
+    jobs = [
+        (key, vids, boxed(dense / "boxes/argus" / f"{stem(key)}.json"), out, max_side)
+        for key, vids in sorted(items_of(items, "argus", videos).items())
+        if key.split("/")[0] == set and (dense / "boxes/argus" / f"{stem(key)}.json").exists()
+    ]
+    results = run(single_job, jobs, workers)
+    write(
+        out,
+        [s for job, samples in zip(jobs, results, strict=True) if not held_out(job[0]) for s in samples],
+        [s for job, samples in zip(jobs, results, strict=True) if held_out(job[0]) for s in samples],
+    )
+
+
+def multiview(
+    set: str,
+    dense: pathlib.Path,
+    items: pathlib.Path,
+    videos: pathlib.Path,
+    out: pathlib.Path,
+    max_side: int = 448,
+    workers: int = 22,
+) -> None:
+    """vl/dense_<set>_mv: a Pantheon set's moments boxed on two or more agreeing cameras with no look-alike in the
+    episode (argus_track/dense/multiview/final), every camera in its slot."""
+    rows = [json.loads(line) for line in (dense / "multiview/final" / f"{set}.jsonl").read_text().splitlines()]
+    by_key = {}
+    for r in rows:
+        if len(r["agree"]) >= 2 and not r["lookalike"] and askable(r["name"]):
+            by_key.setdefault(r["key"], []).append(r)
+    vids = items_of(items, "argus", videos)
+    (out / "images").mkdir(parents=True, exist_ok=True)
+    jobs = [(key, vids[key], rs, out, max_side) for key, rs in sorted(by_key.items()) if key in vids]
+    results = run(multiview_job, jobs, workers)
+    write(
+        out,
+        [s for job, samples in zip(jobs, results, strict=True) if not held_out(job[0]) for s in samples],
+        [s for job, samples in zip(jobs, results, strict=True) if held_out(job[0]) for s in samples],
+    )
+
+
+def tasks(
+    items: pathlib.Path,
+    videos: pathlib.Path,
+    dataset: pathlib.Path,
+    out: pathlib.Path,
+    n: int = 300,
+    every: int = 3,
+    seed: int = 0,
+    max_side: int = 448,
+    workers: int = 22,
+) -> None:
+    """vl/rena_{swap,overlay,mvdetect}_{toronto,holdout}: at most n frames each of our held-out and Toronto episodes,
+    evenly spread over those (every `every`th frame of each episode) a grounding task fits, prompted by
+    rena_policy.AutolabelPrompt with that task alone and a fixed seed, so their text is training's."""
+    from openpi.training import config
+
+    labels = dataset / "meta/autolabel.jsonl"
+    records = [json.loads(line) for line in labels.read_text().splitlines()]
+    split = config.rena_split(labels, config.TORONTO)
+    vids = {source_key(k): v for k, v in items_of(items, "rena", videos).items()}
+    for task, set_name in TASK_SETS.items():
+        prompter = rena_policy.AutolabelPrompt(
+            str(labels), boxes_in="image", annotate=True, state_in_prompt=True, seed=seed, tasks={task: 1.0}
+        )
+        for part, suffix in (("site", "toronto"), ("holdout", "holdout")):
+            fits = []
+            for rec in records:
+                if rec["episode_index"] not in split[part] or rec["source_key"] not in vids:
+                    continue
+                for frame in range(0, rec["n_frames"], every):
+                    data = prompter({"episode_index": rec["episode_index"], "frame_index": frame, "prompt": ""})
+                    if data.get("language_only"):
+                        fits.append((rec, frame, data))
+            picks = [fits[i] for i in np.unique(np.linspace(0, len(fits) - 1, min(n, len(fits))).round().astype(int))]
+            by_episode = {}
+            for rec, frame, data in picks:
+                by_episode.setdefault(rec["episode_index"], (rec, []))[1].append((frame, data))
+            target = out / f"rena_{set_name}_{suffix}"
+            (target / "images").mkdir(parents=True, exist_ok=True)
+            jobs = [(i, vids[rec["source_key"]], ps, target, max_side) for i, (rec, ps) in sorted(by_episode.items())]
+            write(target, [s for samples in run(task_job, jobs, workers) for s in samples])
+
+
+if __name__ == "__main__":
+    tyro.extras.subcommand_cli_from_dict({"rena": rena, "single": single, "multiview": multiview, "tasks": tasks})
