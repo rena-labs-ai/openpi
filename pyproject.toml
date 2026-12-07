@@ -197,14 +197,15 @@ sbatch_args = [
     { account = "def-gberseth", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G", exclude = "fc10513,fc10608,fc10610,fc10612" },
 ]
 
-[tool.cluv.clusters.rorqual]
-# Compute nodes have no internet: the FAST tokenizer loads from $SCRATCH/rena-data/hf_cache.
-env = { HF_HUB_OFFLINE = "1" }
-# Half a node: a checkpoint save went past the job script's 128G (2026-11-17).
-sbatch_args = [
-    { account = "rrg-bengioy-ad", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
-    { account = "rrg-gberseth", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
-    { account = "def-gberseth", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
-    { account = "def-kdarvish", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
-]
+# Out of the grounding race: its scratch is at its file-count quota (999K of 1000K).
+# [tool.cluv.clusters.rorqual]
+# # Compute nodes have no internet: the FAST tokenizer loads from $SCRATCH/rena-data/hf_cache.
+# env = { HF_HUB_OFFLINE = "1" }
+# # Half a node: a checkpoint save went past the job script's 128G (2026-11-17).
+# sbatch_args = [
+#     { account = "rrg-bengioy-ad", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
+#     { account = "rrg-gberseth", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
+#     { account = "def-gberseth", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
+#     { account = "def-kdarvish", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
+# ]
 # Not yet: narval's A100s have 40GB, which full fine-tuning has not been tried on, and tamia cannot reach GitHub.
