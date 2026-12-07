@@ -1,7 +1,7 @@
 """See _CONFIGS for the list of available configs."""
 
 import abc
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import dataclasses
 import difflib
 import json
@@ -10,6 +10,7 @@ import pathlib
 from typing import Any, Literal, Protocol, TypeAlias
 import zlib
 
+from autolabel_prompts import Mix
 import etils.epath as epath
 import flax.nnx as nnx
 from typing_extensions import override
@@ -408,6 +409,9 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # The share of a pick-and-place recording's frames holding its object that are prompted with the pick skill and
     # train the stage head alone (rena_policy.AutolabelPrompt.pick_when_holding).
     pick_when_holding: float = 0.0
+    # The robot frames' prompt mix and per-camera box dropout (rena_policy.AutolabelPrompt.prompt_mix, box_dropout).
+    prompt_mix: Mix | None = None
+    box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
     action_sequence_keys: Sequence[str] = ("action",)
 
     @property
@@ -454,6 +458,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     state_in_prompt=model_config.discrete_state_input,
                     identify=self.identify if targets else 0.0,
                     pick_when_holding=self.pick_when_holding,
+                    prompt_mix=self.prompt_mix,
+                    box_dropout=self.box_dropout,
                 ),
                 *([rena_policy.SplitPrevAction()] if command else []),
             ]

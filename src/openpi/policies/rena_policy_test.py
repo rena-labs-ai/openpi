@@ -245,3 +245,36 @@ def test_frames_holding_the_object_can_be_prompted_to_pick_and_then_train_only_t
     assert (bool(held["action_loss_mask"]), bool(held["stage_loss_mask"])) == (False, True)
     assert (bool(asked["action_loss_mask"]), bool(asked["stage_loss_mask"])) == (False, False)
     assert (bool(inputs(example)["action_loss_mask"]), bool(inputs(example)["stage_loss_mask"])) == (True, True)
+
+
+def test_box_dropout_leaves_cameras_out_of_box_prompts_but_always_keeps_one(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    from autolabel_prompts import Mix
+
+    labels = tmp_path / "autolabel.jsonl"
+    labels.write_text(json.dumps(_labels()) + "\n")
+    right, wrist = [0.25, 0.25, 0.5, 0.5], [0.0, 0.5, 0.5, 1.0]
+
+    def boxes(dropout):
+        prompter = rena_policy.AutolabelPrompt(
+            str(labels), boxes_in="image", prompt_mix=Mix(task=0.0, skill=0.0, boxes=1.0), box_dropout=dropout
+        )
+        return [prompter({"episode_index": 3, "frame_index": 10, "prompt": "task"})["target_boxes"] for _ in range(200)]
+
+    assert all(b == {"image_0": right, "image_1": wrist} for b in boxes({}))
+    assert all(b == {"image_1": wrist} for b in boxes({"image_0": 1.0}))
+    both_dropped = boxes({"image_0": 1.0, "image_1": 1.0})
+    assert {json.dumps(b) for b in both_dropped} == {json.dumps({"image_0": right}), json.dumps({"image_1": wrist})}
+    some = boxes({"image_0": 0.5})
+    assert 0.3 < sum(b == {"image_1": wrist} for b in some) / len(some) < 0.7
+
+
+def test_a_prompt_mix_sets_the_share_of_each_prompt_kind(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    from autolabel_prompts import Mix
+
+    labels = tmp_path / "autolabel.jsonl"
+    labels.write_text(json.dumps(_labels()) + "\n")
+    prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0))
+    prompts = {prompter({"episode_index": 3, "frame_index": 10, "prompt": "task"})["prompt"] for _ in range(50)}
+    assert prompts == {"pick plush toy and place in box", "pick white plush lamb toy and place in cardboard box"}

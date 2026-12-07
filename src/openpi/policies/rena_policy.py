@@ -17,17 +17,21 @@ Outputs: actions [action_horizon, 7], and with the stage head's logits, stage_pr
 argmax, as rena-training's serving returns them.
 """
 
+from collections.abc import Mapping
 import dataclasses
 import functools
 import json
 import pathlib
 import re
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import einops
 import numpy as np
 
 from openpi import transforms
+
+if TYPE_CHECKING:
+    from autolabel_prompts import Mix
 
 CAMERAS = {"base_0_rgb": "image_0", "left_wrist_0_rgb": "image_1", "right_wrist_0_rgb": "image_2"}
 
@@ -188,6 +192,11 @@ class AutolabelPrompt(transforms.DataTransformFn):
     # Of the frames a pick-and-place recording holds its object on (pick done, place not), the share prompted with the
     # pick skill, as a robot asked to pick is until it stops, that train the stage head alone: picked_placing.
     pick_when_holding: float = 0.0
+    # The shares of task, skill and box prompts and how they name the target; autolabel_prompts.Mix() when None.
+    prompt_mix: "Mix | None" = None
+    # Each camera's chance of having its box left out of a box prompt, as a grounder misses the target on some
+    # cameras; at least one camera keeps its box.
+    box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
 
     @functools.cached_property
     def _records(self) -> dict[int, dict]:
@@ -195,10 +204,21 @@ class AutolabelPrompt(transforms.DataTransformFn):
         return {(rec := json.loads(line))["episode_index"]: rec for line in lines}
 
     @property
-    def mix(self):
+    def mix(self) -> "Mix":
         from autolabel_prompts import Mix
 
-        return Mix(skill=Mix.skill + Mix.boxes, boxes=0.0) if self.boxes_in == "none" else Mix()
+        mix = self.prompt_mix or Mix()
+        return dataclasses.replace(mix, skill=mix.skill + mix.boxes, boxes=0.0) if self.boxes_in == "none" else mix
+
+    def _dropped(self, boxes: dict[str, list[float]], rng: np.random.Generator) -> dict[str, list[float]]:
+        """The boxes less those box_dropout leaves out, or one camera's, drawn evenly, where it would leave none."""
+        if not boxes or not self.box_dropout:
+            return boxes
+        kept = {c: b for c, b in boxes.items() if rng.random() >= self.box_dropout.get(c, 0.0)}
+        if kept:
+            return kept
+        cam = list(boxes)[rng.integers(len(boxes))]
+        return {cam: boxes[cam]}
 
     def __call__(self, data: dict) -> dict:
         from autolabel_prompts import sample
@@ -210,6 +230,7 @@ class AutolabelPrompt(transforms.DataTransformFn):
         rng = np.random.default_rng(None if self.seed is None else (self.seed, episode, frame))
         if (rec := self._records.get(episode)) is not None:
             text, boxes = sample(rec, frame, rng, self.mix)
+            boxes = self._dropped(boxes, rng)
             if self.boxes_in == "text":
                 data["prompt"] = with_boxes(text, boxes, rec["image_sizes"], self.mix.input_px)
             else:
@@ -254,7 +275,7 @@ class AutolabelPrompt(transforms.DataTransformFn):
         names = class_names(rec) if rng.random() < self.mix.class_names else None
         text = skill_text(pick, names=names)
         labels = boxes_at(pick, pick["start"], "deploy") if rng.random() < self.mix.boxes else {}
-        boxes = {c: b["box"] for _, c in CAMS if (b := labels.get(c))}
+        boxes = self._dropped({c: b["box"] for _, c in CAMS if (b := labels.get(c))}, rng)
         out = {"stage_only": True} | ({"annotation": ""} if self.annotate else {})
         if self.boxes_in == "text":
             return out | {"prompt": with_boxes(text, boxes, rec["image_sizes"], self.mix.input_px)}
