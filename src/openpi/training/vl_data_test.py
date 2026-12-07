@@ -96,16 +96,69 @@ def test_a_packed_set_reads_its_images_from_its_zip_including_from_its_held_out_
         assert 110 < image.mean() < 130
 
 
-def test_a_detect_sample_turned_into_an_identification_draws_its_own_box_and_asks_its_name():
+def test_box_fractions_reads_back_the_box_loc_box_wrote():
     from autolabel_prompts import loc_box
 
+    box = [0.25, 0.5, 0.5, 0.75]
+    np.testing.assert_allclose(vl_data.box_fractions(loc_box(box, (640, 480), 224), (640, 480)), box, atol=0.01)
+
+
+def _magenta_extent(drawn: np.ndarray, image: np.ndarray) -> list[float] | None:
+    ys, xs = np.nonzero((drawn != image).any(-1))
+    if not len(xs):
+        return None
+    assert (drawn[ys, xs] == (255, 0, 255)).all()
+    h, w = image.shape[:2]
+    return [xs.min() / w, ys.min() / h, (xs.max() + 1) / w, (ys.max() + 1) / h]
+
+
+def test_an_overlay_outlines_a_jittered_copy_of_the_box_and_targets_the_clean_box_then_the_name():
     image = np.full((480, 640, 3), 100, np.uint8)
     box = [0.25, 0.5, 0.5, 0.75]
-    sample = {"prompt": "detect red mug", "target": loc_box(box, (640, 480), 224)}
-    np.testing.assert_allclose(vl_data.box_fractions(sample["target"], (640, 480)), box, atol=0.01)
-    images, prompt, target = vl_data.identification(sample, {"base_0_rgb": image})
-    assert (prompt, target) == ("identify the boxed object", "red mug")
-    drawn = images["base_0_rgb"] != image
-    ys, xs = np.nonzero(drawn.any(-1))
-    np.testing.assert_allclose([xs.min() / 640, ys.min() / 480, xs.max() / 640, ys.max() / 480], box, atol=0.01)
-    assert vl_data.identification({"prompt": "point to the cup", "target": "<loc0001><loc0002>"}, {"x": image}) is None
+    sample = {"prompt": "detect red mug", "target": "...", "name": "red mug", "boxes": {"image": box}}
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        images, prompt, target = vl_data.overlay(sample, {"base_0_rgb": image}, rng)
+        assert (prompt, target) == ("detect the outlined object", "<loc0512><loc0256><loc0704><loc0512> red mug")
+        extent = _magenta_extent(images["base_0_rgb"], image)
+        # within the jitter: a tenth of the box's size each way for the centre and for the size
+        np.testing.assert_allclose(extent, box, atol=0.25 * 0.2 + 0.01)
+    assert vl_data.overlay({"prompt": "detect cup", "target": "<loc0001>" * 4}, {"base_0_rgb": image}, rng) is None
+
+
+def test_an_overlay_of_several_cameras_outlines_one_or_two_and_targets_every_box_in_the_views_order():
+    images = {slot: np.full((480, 640, 3), 100, np.uint8) for slot in ("base_0_rgb", "right_wrist_0_rgb")}
+    sample = {
+        "name": "towel",
+        "boxes": {"right_wrist_0_rgb": [0.0, 0.5, 0.5, 1.0], "base_0_rgb": [0.25, 0.5, 0.5, 0.75]},
+        "views": {"Scene": "base_0_rgb", "Left wrist": "left_wrist_0_rgb", "Right wrist": "right_wrist_0_rgb"},
+    }
+    rng = np.random.default_rng(0)
+    outlined = []
+    for _ in range(40):
+        shown, prompt, target = vl_data.overlay(sample, images, rng)
+        assert prompt == "detect the outlined object"
+        assert (
+            target
+            == "Scene: <loc0512><loc0256><loc0704><loc0512> Right wrist: <loc0512><loc0000><loc0896><loc0512>; towel"
+        )
+        outlined.append(sum(_magenta_extent(shown[s], images[s]) is not None for s in images))
+    assert set(outlined) == {1, 2}
+
+
+def test_a_set_asks_its_named_and_boxed_samples_as_overlays_at_its_overlay_share(tmp_path):
+    (tmp_path / "images").mkdir()
+    Image.fromarray(np.full((480, 640, 3), 100, np.uint8)).save(tmp_path / "images" / "a.jpg")
+    boxed = {"image": "images/a.jpg", "prompt": "detect red mug", "target": "<loc0512><loc0256><loc0704><loc0512>"}
+    (tmp_path / "samples.jsonl").write_text(
+        json.dumps(boxed | {"name": "red mug", "boxes": {"image": [0.25, 0.5, 0.5, 0.75]}})
+        + "\n"
+        + json.dumps(boxed)
+        + "\n"
+    )
+    never, always, half = (vl_data.VLDataset(tmp_path, overlay=p) for p in (0.0, 1.0, 0.5))
+    assert [never[i]["prompt"] for i in (0, 1)] == ["detect red mug", "detect red mug"]
+    assert [always[i]["prompt"] for i in (0, 1)] == ["detect the outlined object", "detect red mug"]
+    assert always[0]["annotation"] == "<loc0512><loc0256><loc0704><loc0512> red mug"
+    asked = sum(half[0]["prompt"] == "detect the outlined object" for _ in range(200))
+    assert 70 < asked < 130

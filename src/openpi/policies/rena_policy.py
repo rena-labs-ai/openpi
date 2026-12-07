@@ -47,6 +47,30 @@ def _parse_image(image) -> np.ndarray:
 
 # The prompt of an identification sample: the target's box is drawn on the images and the backbone names what is in it.
 IDENTIFY_PROMPT = "identify the boxed object"
+# The prompt of an overlay sample: an object's box is drawn on some of the images and the backbone locates it on every
+# image and names it.
+OVERLAY_PROMPT = "detect the outlined object"
+
+
+def views(boxes: dict[str, list[float]], sizes: dict, cameras=None) -> str:
+    """Each camera's box (x0, y0, x1, y1 as fractions of its (width, height) image in sizes) as "<name>: <loc..>x4",
+    in the order of cameras, (name, key) pairs (autolabel_prompts.CAMS: "Right: <loc..>x4 Left: ... Wrist: ..."), for
+    each that has a box."""
+    from autolabel_prompts import CAMS
+    from autolabel_prompts import Mix
+    from autolabel_prompts import loc_box
+
+    return " ".join(f"{name}: {loc_box(boxes[k], sizes[k], Mix.input_px)}" for name, k in cameras or CAMS if k in boxes)
+
+
+def jitter(box: list[float], rng: np.random.Generator, amount: float = 0.1) -> list[float]:
+    """The box with its centre moved and its sides scaled by up to `amount` of its size, inside the image, as a
+    grounder's box is off the clean one."""
+    x0, y0, x1, y1 = box
+    w, h = x1 - x0, y1 - y0
+    cx, cy = (x0 + x1) / 2 + rng.uniform(-amount, amount) * w, (y0 + y1) / 2 + rng.uniform(-amount, amount) * h
+    w, h = w * (1 + rng.uniform(-amount, amount)), h * (1 + rng.uniform(-amount, amount))
+    return [float(np.clip(v, 0.0, 1.0)) for v in (cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2)]
 
 
 def draw_box(image: np.ndarray, box) -> np.ndarray:
@@ -117,6 +141,13 @@ def make_rena_example() -> dict:
     }
 
 
+def skill_boxes(sk: dict, frame: int, copy: str = "track") -> dict[str, list[float]]:
+    """The skill target's box on each camera that sees it at the frame, from the clean track or the deploy copy."""
+    from autolabel_prompts import boxes_at
+
+    return {cam: label["box"] for cam, label in boxes_at(sk, frame, copy).items() if label}
+
+
 def without_parentheticals(text: str) -> str:
     """argus's text without the parentheticals it tells like objects apart with ("(left)"), as commands drop them."""
     return re.sub(r"\s*\(.*?\)", "", text)
@@ -135,25 +166,14 @@ def annotation(
 
         Right: <loc..>x4 Wrist: <loc..>x4; pick up the white plush lamb toy; lower and release: teal plush toy, into the bin
     """
-    from autolabel_prompts import CAMS
-    from autolabel_prompts import Mix
-    from autolabel_prompts import boxes_at
-    from autolabel_prompts import loc_box
     from autolabel_prompts import skill_at
     from autolabel_prompts import skill_text
 
     if (sk := skill_at(rec, frame)) is None:
         return ""
     parts = []
-    if boxes:
-        found = boxes_at(sk, frame, "track")
-        views = [
-            f"{name}: {loc_box(found[c]['box'], rec['image_sizes'][c], Mix.input_px)}"
-            for name, c in CAMS
-            if found.get(c)
-        ]
-        if views:
-            parts.append(" ".join(views))
+    if boxes and (seen := views(skill_boxes(sk, frame), rec["image_sizes"])):
+        parts.append(seen)
     if prompt not in (skill_text(sk, names=names), skill_text(sk)):
         obj, container = ((names or {}).get(k, sk.get(k)) for k in ("object", "container"))
         parts.append(f"pick up the {obj}" if sk["name"] == "pick" else f"place the {obj} in the {container}")

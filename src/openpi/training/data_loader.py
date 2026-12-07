@@ -209,15 +209,15 @@ def transform_dataset(dataset: Dataset, data_config: _config.DataConfig, *, skip
     )
 
 
-def vl_dataset(name: str, data_config: _config.DataConfig, action_horizon: int, identify: float = 0.0) -> Dataset:
+def vl_dataset(name: str, data_config: _config.DataConfig, action_horizon: int, overlay: float = 0.0) -> Dataset:
     """A vision-language dataset under HF_LEROBOT_HOME, through the robot data's normalisation and model transforms;
-    with identify, that share of its detect samples asked as identifications (vl_data.VLDataset)."""
+    with overlay, that share of its samples that name and box their object asked as overlays (vl_data.VLDataset)."""
     from lerobot.common.constants import HF_LEROBOT_HOME
 
     norm_stats = data_config.norm_stats or {}
     state_dim = norm_stats["state"].mean.shape[-1] if "state" in norm_stats else 7
     return TransformedDataset(
-        _vl_data.VLDataset(HF_LEROBOT_HOME / name, identify),
+        _vl_data.VLDataset(HF_LEROBOT_HOME / name, overlay),
         [
             _vl_data.VLInputs(action_horizon=action_horizon, action_dim=state_dim),
             _transforms.Normalize(norm_stats, use_quantiles=data_config.use_quantile_norm),
@@ -340,7 +340,7 @@ def create_torch_data_loader(
         dataset = _vl_data.MixedDataset(
             dataset,
             [
-                vl_dataset(name, data_config, action_horizon, data_config.vl_identify)
+                vl_dataset(name, data_config, action_horizon, data_config.vl_overlay)
                 for name in data_config.vl_datasets
             ],
             data_config.vl_share,

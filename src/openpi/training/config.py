@@ -106,8 +106,9 @@ class DataConfig:
     vl_share: float = 0.0
     # Each vision-language dataset's weight within vl_share; even when empty.
     vl_weights: Sequence[float] = ()
-    # The share of the vision-language datasets' one-box detect samples asked as identifications (vl_data.VLDataset).
-    vl_identify: float = 0.0
+    # The share of the vision-language datasets' samples that name and box their object asked as overlays
+    # (vl_data.VLDataset).
+    vl_overlay: float = 0.0
 
     # Only used for RLDS data loader (ie currently only used for DROID).
     rlds_data_dir: str | None = None
@@ -403,9 +404,12 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     vl_datasets: Sequence[str] = ()
     vl_share: float = 0.0
     vl_weights: Sequence[float] = ()
-    # The share of identification samples, among the robot frames that learn an annotation and the vision-language
-    # datasets' detect samples alike: the target's box drawn on, rena_policy.IDENTIFY_PROMPT, its name to learn.
+    # The share of identification samples among the robot frames that learn an annotation: the target's box drawn on,
+    # rena_policy.IDENTIFY_PROMPT, its name to learn.
     identify: float = 0.0
+    # The share of the vision-language datasets' samples that name and box their object asked as overlays
+    # (vl_data.overlay).
+    vl_overlay: float = 0.0
     # The share of a pick-and-place recording's frames holding its object that are prompted with the pick skill and
     # train the stage head alone (rena_policy.AutolabelPrompt.pick_when_holding).
     pick_when_holding: float = 0.0
@@ -498,7 +502,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             vl_datasets=self.vl_datasets,
             vl_share=self.vl_share,
             vl_weights=self.vl_weights,
-            vl_identify=self.identify if targets else 0.0,
+            vl_overlay=self.vl_overlay if targets else 0.0,
         )
 
 
@@ -833,7 +837,7 @@ def _rena_identify(name: str) -> TrainConfig:
     config = _rena_argus(name, batch_size=32, inventory_boxes=True, all_cameras=True)
     return dataclasses.replace(
         config,
-        data=dataclasses.replace(config.data, identify=0.25, pick_when_holding=0.25),
+        data=dataclasses.replace(config.data, identify=0.25, vl_overlay=0.25, pick_when_holding=0.25),
         language_holdouts=(*config.language_holdouts, "vl/rena_identify_toronto", "vl/rena_identify_holdout"),
     )
 

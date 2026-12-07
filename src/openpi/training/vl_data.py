@@ -1,8 +1,9 @@
 """Vision-language data for co-training rena's pi0.5: images with a prompt and the answer the backbone learns as its
 target, mixed into the robot frames. A dataset is a folder under HF_LEROBOT_HOME holding samples.jsonl, one
 {"image": path relative to the folder, "prompt": ..., "target": ...} per line, and the images; a sample shot by
-several cameras names one per camera slot instead, as "images": {slot: path} (rena_policy.CAMERAS' slots). A set's
-images may be packed into <set>/images.zip (scripts/pack_vl_images.py, for clusters that cap how many files one
+several cameras names one per camera slot instead, as "images": {slot: path} (rena_policy.CAMERAS' slots). A sample
+that locates one object may also give its "name" and "boxes", which let it be asked the other way round (overlay). A
+set's images may be packed into <set>/images.zip (scripts/pack_vl_images.py, for clusters that cap how many files one
 keeps), read from there where the image is not on disk
 (scripts/prepare_vl_data.py writes them)."""
 
@@ -37,8 +38,6 @@ def open_image(path: str) -> Image.Image:
 
 _ARCHIVES: dict[tuple[int, str], zipfile.ZipFile] = {}
 
-ONE_BOX = re.compile(r"^(?:<loc(\d{4})>){4}$")
-
 
 def box_fractions(target: str, size: tuple[int, int], input_px: int = 224) -> list[float]:
     """One box's <loc> tokens (y0 x0 y1 x1 over the image padded to a square, as autolabel_prompts.loc_box writes them)
@@ -55,24 +54,39 @@ def box_fractions(target: str, size: tuple[int, int], input_px: int = 224) -> li
     ]
 
 
-def identification(sample: dict, images: dict[str, np.ndarray]) -> tuple[dict[str, np.ndarray], str, str] | None:
-    """A "detect <name>" sample of one image and one box turned around: the box drawn on the image, IDENTIFY_PROMPT,
-    and the name as the target; None for any other sample."""
-    if len(images) != 1 or not sample["prompt"].startswith("detect ") or not ONE_BOX.match(sample["target"]):
+def overlay(
+    sample: dict, images: dict[str, np.ndarray], rng: np.random.Generator
+) -> tuple[dict[str, np.ndarray], str, str] | None:
+    """A sample that names its object and boxes it ("name", and "boxes": {slot: [x0, y0, x1, y1] fractions}, "image"
+    for the slot of a sample of one image) asked the other way round, as the robot frames' overlay task is: a jittered
+    copy of the box outlined on its image (on one or two of a sample's several), OVERLAY_PROMPT, and as the target the
+    clean box then the name, "<loc..>x4 <name>", or for several images each one's box as the sample's views name them
+    ({camera name: slot}) then the name, "Scene: <loc..>x4 Left wrist: <loc..>x4; <name>"; None for any other
+    sample."""
+    from autolabel_prompts import Mix
+    from autolabel_prompts import loc_box
+
+    if "name" not in sample or not sample.get("boxes"):
         return None
-    ((slot, image),) = images.items()
-    box = box_fractions(sample["target"], (image.shape[1], image.shape[0]))
-    drawn = rena_policy.draw_box(image, box)
-    return {slot: drawn}, rena_policy.IDENTIFY_PROMPT, sample["prompt"].removeprefix("detect ")
+    boxes = {next(iter(images)) if slot == "image" else slot: box for slot, box in sample["boxes"].items()}
+    drawn = rng.choice(sorted(boxes), size=min(len(boxes), int(rng.integers(1, 3))), replace=False)
+    shown = images | {slot: rena_policy.draw_box(images[slot], rena_policy.jitter(boxes[slot], rng)) for slot in drawn}
+    sizes = {slot: (image.shape[1], image.shape[0]) for slot, image in images.items()}
+    if "views" in sample:
+        target = f"{rena_policy.views(boxes, sizes, sample['views'].items())}; {sample['name']}"
+    else:
+        ((slot, box),) = boxes.items()
+        target = f"{loc_box(box, sizes[slot], Mix.input_px)} {sample['name']}"
+    return shown, rena_policy.OVERLAY_PROMPT, target
 
 
 class VLDataset(torch.utils.data.Dataset):
-    """A set's samples; with identify, that share of its one-box detect samples drawn as identifications instead (a
+    """A set's samples; with overlay, that share of those that name and box their object asked as overlays instead (a
     fresh draw each time, as AutolabelPrompt's)."""
 
-    def __init__(self, root: pathlib.Path, identify: float = 0.0):
+    def __init__(self, root: pathlib.Path, overlay: float = 0.0):
         self._root = root
-        self._identify = identify
+        self._overlay = overlay
         self.samples = [json.loads(line) for line in (root / "samples.jsonl").read_text().splitlines() if line]
 
     def __len__(self) -> int:
@@ -85,8 +99,8 @@ class VLDataset(torch.utils.data.Dataset):
             slot: np.asarray(open_image(os.path.normpath(self._root / path)).convert("RGB"))
             for slot, path in paths.items()
         }
-        turned = identification(sample, images) if self._identify else None
-        if turned is not None and np.random.default_rng().random() < self._identify:
+        rng = np.random.default_rng()
+        if self._overlay and rng.random() < self._overlay and (turned := overlay(sample, images, rng)) is not None:
             images, prompt, target = turned
             return {"image": images, "prompt": prompt, "annotation": target}
         return {"image": images, "prompt": sample["prompt"], "annotation": sample["target"]}

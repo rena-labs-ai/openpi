@@ -7,13 +7,20 @@ the model's square input (autolabel_prompts.loc_box), four per box and two (y, x
         --out OUT --kind object_ref [--limit N]
 
 Two point evaluation sets with the answer's mask (samples' "mask", saved beside the image at its size) and no target:
-RoboPoint's Where2Place (free space) and RoboRefIt (objects, its testB parquet shards). And an identification set from a
-detect set (--annotations the detect set's folder):
+RoboPoint's Where2Place (free space) and RoboRefIt (objects, its testB parquet shards):
 
     uv run scripts/prepare_vl_data.py --source where2place --annotations WHERE2PLACE_DIR --images WHERE2PLACE_DIR --out OUT
     uv run scripts/prepare_vl_data.py --source roborefit --annotations TESTB_SHARDS_DIR --images TESTB_SHARDS_DIR \
         --out OUT --limit 400
-    uv run scripts/prepare_vl_data.py --source identify --annotations DETECT_SET --images DETECT_SET --out OUT
+
+RoboRefIt's train expressions as "detect <expression>" boxes, evenly spread over its shards; and a detect set written
+before samples gave their name and box, rewritten with them (--out the set itself):
+
+    uv run scripts/prepare_vl_data.py --source roborefit_train --annotations SHARDS_DIR --images SHARDS_DIR --out OUT \
+        --limit 20000
+    uv run scripts/prepare_vl_data.py --source structured --annotations DETECT_SET --images DETECT_SET --out DETECT_SET
+
+Every box sample gives its "name" and "boxes" (vl_data.overlay).
 
 Images are saved with their longest side at most --max-side pixels; boxes and points are fractions, so they hold.
 """
@@ -29,6 +36,8 @@ import pandas as pd
 from PIL import Image
 import tqdm
 import tyro
+
+ONE_BOX = re.compile(r"^(?:<loc\d{4}>){4}$")
 
 
 def save_image(src: pathlib.Path, out: pathlib.Path, name: str, max_side: int) -> tuple[int, int]:
@@ -102,23 +111,64 @@ def roborefit(shards: pathlib.Path, out: pathlib.Path, limit: int, max_side: int
     return samples
 
 
-def identify(detect_set: pathlib.Path, out: pathlib.Path) -> list[dict]:
-    """A detect set's one-box samples asked the other way round, as training asks some (vl_data.identification): the
-    box drawn on the image, IDENTIFY_PROMPT, and the name to give."""
+def structured(detect_set: pathlib.Path) -> list[dict]:
+    """A detect set's samples, its one-box "detect <name>" ones given the name and box (fractions of the image) that
+    let training ask them as overlays (vl_data.overlay), for sets written before samples carried them."""
     from openpi.training import vl_data
 
-    samples = []
-    for i, sample in enumerate(vl_data.VLDataset(detect_set).samples):
-        image = np.asarray(vl_data.open_image(str(detect_set / sample["image"])).convert("RGB"))
-        turned = vl_data.identification(sample, {"base_0_rgb": image})
-        if turned is None:
-            continue
-        images, prompt, target = turned
-        (out / "images").mkdir(parents=True, exist_ok=True)
-        name = f"{i:05d}_{pathlib.Path(sample['image']).name}"  # an image boxes as many objects as it shows
-        Image.fromarray(images["base_0_rgb"]).save(out / "images" / name, quality=90)
-        samples.append({"image": f"images/{name}", "prompt": prompt, "target": target})
+    samples = vl_data.VLDataset(detect_set).samples
+    for sample in tqdm.tqdm(samples):
+        if "image" in sample and sample["prompt"].startswith("detect ") and ONE_BOX.match(sample["target"]):
+            size = vl_data.open_image(str(detect_set / sample["image"])).size
+            sample["name"] = sample["prompt"].removeprefix("detect ")
+            sample["boxes"] = {"image": [round(v, 4) for v in vl_data.box_fractions(sample["target"], size)]}
     return samples
+
+
+def roborefit_shard(args: tuple[pathlib.Path, list[int], pathlib.Path, int]) -> list[dict]:
+    """The shard's rows at the given positions as "detect <expression>" samples with the expression's box."""
+    import io
+
+    shard, rows, out, max_side = args
+    table = pd.read_parquet(shard).iloc[rows]
+    samples = []
+    for _, r in table.iterrows():
+        name = f"{r['sample_id']}.jpg"
+        image = Image.open(io.BytesIO(r["image"]["bytes"])).convert("RGB")
+        image.thumbnail((max_side, max_side))
+        image.save(out / "images" / name, quality=90)
+        x0, y0, x1, y1 = (float(v) for v in r["bbox"])
+        box = [round(v, 4) for v in (x0 / r["width"], y0 / r["height"], x1 / r["width"], y1 / r["height"])]
+        samples.append(
+            {
+                "image": f"images/{name}",
+                "prompt": f"detect {r['expression']}",
+                "target": loc_box(box, image.size, Mix.input_px),
+                "name": r["expression"],
+                "boxes": {"image": box},
+                "category": r["category"],
+            }
+        )
+    return samples
+
+
+def roborefit_train(shards: pathlib.Path, out: pathlib.Path, limit: int, max_side: int, workers: int) -> list[dict]:
+    """At most limit of RoboRefIt's train expressions, evenly spread over its shards in order."""
+    from concurrent.futures import ProcessPoolExecutor
+
+    import pyarrow.parquet as pq
+
+    files = sorted(shards.glob("train-*.parquet"))
+    sizes = [pq.ParquetFile(f).metadata.num_rows for f in files]
+    picks = np.unique(np.linspace(0, sum(sizes) - 1, min(limit, sum(sizes))).round().astype(int))
+    starts = np.cumsum([0, *sizes])
+    jobs = [
+        (f, (picks[(picks >= a) & (picks < b)] - a).tolist(), out, max_side)
+        for f, a, b in zip(files, starts[:-1], starts[1:], strict=True)
+    ]
+    (out / "images").mkdir(parents=True, exist_ok=True)
+    with ProcessPoolExecutor(workers) as ex:
+        return [s for shard in tqdm.tqdm(ex.map(roborefit_shard, jobs), total=len(jobs)) for s in shard]
 
 
 def loc_point(x: float, y: float, size: tuple[int, int]) -> str:
@@ -145,7 +195,13 @@ def refcoco(annotations: pathlib.Path, images: pathlib.Path, out: pathlib.Path, 
         box = [x / info["width"], y / info["height"], (x + w) / info["width"], (y + h) / info["height"]]
         sentence = r["sentences"][rng.integers(len(r["sentences"]))]["sent"]
         samples.append(
-            {"image": f"images/{name}", "prompt": f"detect {sentence}", "target": loc_box(box, size, Mix.input_px)}
+            {
+                "image": f"images/{name}",
+                "prompt": f"detect {sentence}",
+                "target": loc_box(box, size, Mix.input_px),
+                "name": sentence,
+                "boxes": {"image": [round(v, 4) for v in box]},
+            }
         )
         if len(samples) >= limit:
             break
@@ -189,6 +245,7 @@ def main(
     limit: int = 50_000,
     max_side: int = 448,
     seed: int = 0,
+    workers: int = 24,
 ) -> None:
     out.mkdir(parents=True, exist_ok=True)
     if source == "refcoco":
@@ -199,10 +256,14 @@ def main(
         samples = where2place(annotations, out, max_side)
     elif source == "roborefit":
         samples = roborefit(annotations, out, limit, max_side, seed)
-    elif source == "identify":
-        samples = identify(annotations, out)
+    elif source == "roborefit_train":
+        samples = roborefit_train(annotations, out, limit, max_side, workers)
+    elif source == "structured":
+        samples = structured(annotations)
     else:
-        raise SystemExit(f"unknown source {source}: refcoco, robopoint, where2place, roborefit or identify")
+        raise SystemExit(
+            f"unknown source {source}: refcoco, robopoint, where2place, roborefit, roborefit_train or structured"
+        )
     (out / "samples.jsonl").write_text("".join(json.dumps(s) + "\n" for s in samples))
     print(f"{len(samples)} samples -> {out}")
 
