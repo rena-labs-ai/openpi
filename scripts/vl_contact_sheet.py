@@ -30,7 +30,7 @@ SLOT_OF = {
 BOX = re.compile(r"(?:([A-Z][a-z]+(?: wrist)?): )?((?:<loc\d{4}>){4})")
 
 
-def panel(sample: dict, height: int = 180, width: int = 600) -> Image.Image:
+def panel(sample: dict, height: int = 180, width: int = 740) -> Image.Image:
     """The sample's images side by side, its target's boxes in green, and its prompt and target below."""
     boxes = {SLOT_OF.get(label, "base_0_rgb"): locs for label, locs in BOX.findall(sample["annotation"])}
     shown = []
@@ -42,7 +42,9 @@ def panel(sample: dict, height: int = 180, width: int = 600) -> Image.Image:
             x0, y0, x1, y1 = vl_data.box_fractions(boxes[slot], image.size)
             w, h = image.size
             ImageDraw.Draw(image).rectangle([x0 * w, y0 * h, x1 * w, y1 * h], outline=(0, 255, 0), width=2)
-        shown.append(image.resize((round(image.width * height / image.height), height)))
+        shown.append(image)
+    fit = min(height, (width - 4 * len(shown)) / sum(im.width / im.height for im in shown))
+    shown = [im.resize((round(im.width * fit / im.height), round(fit))) for im in shown]
     canvas = Image.new("RGB", (width, height + 70), "white")
     x = 0
     for image in shown:
