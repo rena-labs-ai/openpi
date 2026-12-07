@@ -45,8 +45,6 @@ def _parse_image(image) -> np.ndarray:
     return image
 
 
-# The prompt of an identification sample: the target's box is drawn on the images and the backbone names what is in it.
-IDENTIFY_PROMPT = "identify the boxed object"
 # The prompt of an overlay sample: an object's box is drawn on some of the images and the backbone locates it on every
 # image and names it.
 OVERLAY_PROMPT = "detect the outlined object"
@@ -106,10 +104,10 @@ class RenaInputs(transforms.DataTransformFn):
         }
         if "actions" in data:
             inputs["actions"] = np.asarray(data["actions"], dtype=np.float32)
-            # AutolabelPrompt's stage-only frames train the stage head alone, its identification frames the language
-            # target alone: neither prompt is the task these actions carry out
-            inputs["action_loss_mask"] = np.bool_(not (data.get("stage_only") or data.get("identify_only")))
-            inputs["stage_loss_mask"] = np.bool_(not data.get("identify_only"))
+            # AutolabelPrompt's stage-only frames train the stage head alone, its grounding tasks the language target
+            # alone: neither prompt is the task these actions carry out
+            inputs["action_loss_mask"] = np.bool_(not (data.get("stage_only") or data.get("language_only")))
+            inputs["stage_loss_mask"] = np.bool_(not data.get("language_only"))
         if "task_stage" in data:
             inputs["task_stage"] = np.asarray(data["task_stage"], dtype=np.int32)
         for key in ("prompt", "drop_state", "annotation"):
@@ -194,7 +192,8 @@ class AutolabelPrompt(transforms.DataTransformFn):
     target_boxes for RenaInputs to draw, "none" never draws a box prompt: the skill prompt takes its share. With
     annotate, the frame's annotation for the backbone's target, with the boxes only when the prompt gives none; with
     state_in_prompt as well, only on frames whose prompt leaves the state out, since pi05_base answers a prompt that
-    carries the state with actions, not language.
+    carries the state with actions, not language. With tasks, a share of the frames instead teach the backbone to
+    ground objects (TASKS), the skill's target and the inventory moments of inventory.jsonl beside the labels.
     It is a repack transform, so it never runs at serving time.
 
     autolabel_prompts (rena-autolabel/packages/autolabel-prompts) and rena_task_grammar must be importable."""
@@ -206,9 +205,9 @@ class AutolabelPrompt(transforms.DataTransformFn):
     seed: int | None = None
     annotate: bool = False
     state_in_prompt: bool = False
-    # Of the frames that learn an annotation, the share that instead show the skill target's boxes drawn on every camera
-    # that sees it, ask IDENTIFY_PROMPT, and learn the target's name alone.
-    identify: float = 0.0
+    # Each grounding task's (TASKS) share of the frames, drawn once per frame; a frame its task does not fit, or a
+    # stage-only one, keeps its prompt. Needs annotate.
+    tasks: Mapping[str, float] = dataclasses.field(default_factory=dict)
     # Of the frames a pick-and-place recording holds its object on (pick done, place not), the share prompted with the
     # pick skill, as a robot asked to pick is until it stops, that train the stage head alone: picked_placing.
     pick_when_holding: float = 0.0
@@ -218,10 +217,29 @@ class AutolabelPrompt(transforms.DataTransformFn):
     # cameras; at least one camera keeps its box.
     box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
 
+    def __post_init__(self):
+        if unknown := set(self.tasks) - set(TASKS):
+            raise ValueError(f"unknown tasks {sorted(unknown)}: {sorted(TASKS)}")
+        if sum(self.tasks.values()) > 1:
+            raise ValueError(f"task shares {dict(self.tasks)} add up to more than 1")
+        if self.tasks and not self.annotate:
+            raise ValueError("the grounding tasks teach the backbone's language targets: they need annotate")
+        if self.tasks.get("overlay") and self.boxes_in != "image":
+            raise ValueError("overlay draws its boxes on the images: it needs boxes_in 'image'")
+
     @functools.cached_property
     def _records(self) -> dict[int, dict]:
         lines = pathlib.Path(self.labels_path).read_text().splitlines()
         return {(rec := json.loads(line))["episode_index"]: rec for line in lines}
+
+    @functools.cached_property
+    def _inventory(self) -> dict[int, list[dict]]:
+        """Each episode's inventory moments (scripts/prepare_rena_inventory.py), from inventory.jsonl beside the labels;
+        none when it is missing."""
+        path = pathlib.Path(self.labels_path).with_name("inventory.jsonl")
+        if not path.exists():
+            return {}
+        return {(line := json.loads(text))["episode_index"]: line["moments"] for text in path.read_text().splitlines()}
 
     @property
     def mix(self) -> "Mix":
@@ -269,15 +287,21 @@ class AutolabelPrompt(transforms.DataTransformFn):
         # drawn after the prompt's, the annotation's and the state's, so those stay as they were
         if rec is not None and self.pick_when_holding and rng.random() < self.pick_when_holding:
             data |= self._picking_while_holding(rec, frame, rng)
-        if (
-            rec is not None
-            and self.identify
-            and data.get("annotation")
-            and not data.get("stage_only")
-            and rng.random() < self.identify
-        ):
-            data |= self._identification(rec, frame, rng)
+        if rec is not None and self.tasks and not data.get("stage_only"):
+            data |= self._task(rec, frame, rng)
         return data
+
+    def _task(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
+        """The frame as the grounding task drawn for it: a language target alone, with the state left out of the
+        prompt; {} where none is drawn or the one drawn does not fit the frame."""
+        draw = rng.random()
+        for name, share in self.tasks.items():
+            if draw < share:
+                moments = self._inventory.get(rec["episode_index"], [])
+                built = TASKS[name](rec, moments, frame, rng, self.mix)
+                return built and built | {"language_only": True, "drop_state": True}
+            draw -= share
+        return {}
 
     def _picking_while_holding(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
         """The pick skill's prompt on a frame its recording holds the object on, with the boxes a robot asked to pick
@@ -301,27 +325,101 @@ class AutolabelPrompt(transforms.DataTransformFn):
             return out | {"prompt": with_boxes(text, boxes, rec["image_sizes"], self.mix.input_px)}
         return out | {"prompt": text, "target_boxes": boxes}
 
-    def _identification(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
-        """The skill target's clean-track boxes drawn on (or written into) the frame, IDENTIFY_PROMPT, and its name as
-        the annotation, the instruction's or argus's as often as the annotations use either; {} where no camera sees
-        it."""
-        from autolabel_prompts import CAMS
-        from autolabel_prompts import boxes_at
-        from autolabel_prompts import class_names
-        from autolabel_prompts import skill_at
-        from autolabel_prompts import with_boxes
 
-        sk = skill_at(rec, frame)
-        labels = boxes_at(sk, frame, "track") if sk is not None else {}
-        boxes = {c: b["box"] for _, c in CAMS if (b := labels.get(c))}
-        if not boxes:
-            return {}
+# Frames either side of an inventory moment (0.5 fps) whose boxes still stand for where its object is.
+NEAR_MOMENT = 6
+# A swap target is asked for only this early in the pick, before the gripper closes in on the pick object.
+SWAP_BEFORE = 0.4
+
+
+def _near(moments: list[dict], frame: int) -> list[dict]:
+    return [m for m in moments if abs(m["frame"] - frame) <= NEAR_MOMENT]
+
+
+def _iou(a: list[float], b: list[float]) -> float:
+    w, h = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
+    inter = max(w, 0.0) * max(h, 0.0)
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def overlay_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generator, mix: "Mix") -> dict:
+    """An object outlined on one or two cameras that see it, OVERLAY_PROMPT, and as the target its clean box on every
+    camera that sees it, then its name: "Right: <loc..>x4 Wrist: <loc..>x4; white plush lamb toy". The object is the
+    skill's target (its deploy copy outlined as often as box prompts show it, named by argus or the instruction as
+    often as annotations are) or, half the time where there is one, an inventory moment near the frame (its box
+    jittered as often); {} where neither is seen."""
+    from autolabel_prompts import class_names
+    from autolabel_prompts import skill_at
+
+    sk = skill_at(rec, frame)
+    clean = skill_boxes(sk, frame) if sk is not None else {}
+    near = _near(moments, frame)
+    if near and (not clean or rng.random() < 0.5):
+        moment = near[rng.integers(len(near))]
+        clean, name = moment["boxes"], moment["name"]
+        shown = {c: jitter(b, rng) for c, b in clean.items()} if rng.random() < mix.deploy else clean
+    elif clean:
         key = "object" if sk["name"] == "pick" else "container"
-        names = class_names(rec) if rng.random() < self.mix.class_names else {}
-        out = {"identify_only": True, "annotation": names.get(key, sk.get(key))}
-        if self.boxes_in == "text":
-            return out | {"prompt": with_boxes(IDENTIFY_PROMPT, boxes, rec["image_sizes"], self.mix.input_px)}
-        return out | {"prompt": IDENTIFY_PROMPT, "target_boxes": boxes}
+        name = (class_names(rec) if rng.random() < mix.class_names else {}).get(key, sk[key])
+        deploy = skill_boxes(sk, frame, "deploy") if rng.random() < mix.deploy else {}
+        shown = {c: b for c, b in deploy.items() if c in clean} or clean
+    else:
+        return {}
+    cams = sorted(shown)
+    drawn = rng.choice(cams, size=min(len(cams), int(rng.integers(1, 3))), replace=False)
+    return {
+        "prompt": OVERLAY_PROMPT,
+        "target_boxes": {str(c): shown[c] for c in drawn},
+        "annotation": f"{views(clean, rec['image_sizes'])}; {name}",
+    }
+
+
+def swap_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generator, mix: "Mix") -> dict:
+    """Early in the pick, near an inventory moment, the pick skill's prompt for another graspable object there, and
+    its box on each camera as the target, as a robot asked for the other object would have to find it; {} elsewhere,
+    and where the other object's box overlaps the pick target's on a camera (IoU over a half: the same object named
+    otherwise)."""
+    from autolabel_prompts import skill_text
+
+    pick = next((sk for sk in rec["skills"] if sk["name"] == "pick"), None)
+    if pick is None or not pick["start"] <= frame < pick["start"] + SWAP_BEFORE * (pick["done"] - pick["start"]):
+        return {}
+    target = skill_boxes(pick, frame)
+    others = [
+        m
+        for m in _near(moments, frame)
+        if m["graspable"]
+        and m["name"].lower() != pick["object"].lower()
+        and all(_iou(m["boxes"][c], target[c]) <= 0.5 for c in m["boxes"].keys() & target.keys())
+    ]
+    if not others:
+        return {}
+    other = others[rng.integers(len(others))]
+    return {
+        "prompt": skill_text({"name": "pick", "object": other["name"]}),
+        "target_boxes": {},
+        "annotation": views(other["boxes"], rec["image_sizes"]),
+    }
+
+
+def detect_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generator, mix: "Mix") -> dict:
+    """Near an inventory moment, "detect <name>" for one of its objects and its box on each camera as the target;
+    {} elsewhere."""
+    near = _near(moments, frame)
+    if not near:
+        return {}
+    moment = near[rng.integers(len(near))]
+    return {
+        "prompt": f"detect {moment['name']}",
+        "target_boxes": {},
+        "annotation": views(moment["boxes"], rec["image_sizes"]),
+    }
+
+
+# The robot frames' grounding tasks by name (AutolabelPrompt.tasks): each builds a frame's prompt, target_boxes and
+# annotation from its labels and inventory moments, or {} where it does not fit the frame.
+TASKS = {"overlay": overlay_task, "swap": swap_task, "detect": detect_task}
 
 
 @dataclasses.dataclass(frozen=True)

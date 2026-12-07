@@ -198,33 +198,112 @@ def _held_labels(tmp_path):
     return labels
 
 
-def test_identification_frames_box_the_skill_target_ask_its_name_and_leave_every_other_prompt_as_it_was(tmp_path):
+BALL_RIGHT, BALL_LEFT = "Right: <loc0588><loc0614><loc0665><loc0716>", "Left: <loc0102><loc0204><loc0204><loc0281>"
+
+
+def _inventory(labels):
+    ball = {"name": "red ball", "boxes": {"image_0": [0.6, 0.6, 0.7, 0.7], "image_2": [0.1, 0.1, 0.2, 0.2]}}
+    moments = [
+        {"frame": 0, "graspable": True} | ball,
+        {
+            "frame": 0,
+            "name": "cardboard box",
+            "boxes": {"image_0": [0.0, 0.0, 0.2, 0.2], "image_1": [0.0, 0.0, 0.1, 0.1]},
+        },
+        # the pick target under another name: its box is the target's
+        {"frame": 0, "name": "lamb toy", "boxes": {"image_0": [0.25, 0.25, 0.5, 0.5], "image_2": [0.3, 0.3, 0.4, 0.4]}},
+        {"frame": 50, "graspable": True} | ball,
+    ]
+    moments[1]["graspable"], moments[2]["graspable"] = False, True
+    labels.with_name("inventory.jsonl").write_text(json.dumps({"episode_index": 3, "moments": moments}) + "\n")
+
+
+def _tasked(labels, tasks, frames, seed=0):
+    prompter = rena_policy.AutolabelPrompt(
+        str(labels), boxes_in="image", annotate=True, state_in_prompt=True, state_dropout=0.0, seed=seed, tasks=tasks
+    )
+    return {f: prompter({"episode_index": 3, "frame_index": f, "prompt": "task"}) for f in frames}
+
+
+def test_swap_asks_early_in_the_pick_for_another_graspable_object_near_an_inventory_moment(tmp_path):
     pytest.importorskip("autolabel_prompts")
     labels = _held_labels(tmp_path)
+    _inventory(labels)
+    for seed in range(10):
+        out = _tasked(labels, {"swap": 1.0}, (3, 10, 30), seed)
+        assert {k: out[3][k] for k in ("prompt", "annotation", "target_boxes", "language_only", "drop_state")} == {
+            "prompt": "pick red ball",
+            "annotation": f"{BALL_RIGHT} {BALL_LEFT}",
+            "target_boxes": {},
+            "language_only": True,
+            "drop_state": True,
+        }
+        # not near a moment (frame 10), past 40% of the pick (frame 30)
+        assert not out[10].get("language_only")
+        assert not out[30].get("language_only")
 
-    def outs(identify):
-        prompter = rena_policy.AutolabelPrompt(
-            str(labels),
-            boxes_in="image",
-            annotate=True,
-            state_in_prompt=True,
-            state_dropout=1.0,
-            seed=0,
-            identify=identify,
+
+def test_detect_asks_for_an_object_near_an_inventory_moment_and_targets_its_box_on_each_camera(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    _inventory(labels)
+    asked = set()
+    for seed in range(30):
+        out = _tasked(labels, {"detect": 1.0}, (3, 53, 25), seed)
+        assert (out[53]["prompt"], out[53]["annotation"], out[53]["target_boxes"]) == (
+            "detect red ball",
+            f"{BALL_RIGHT} {BALL_LEFT}",
+            {},
         )
-        return [prompter({"episode_index": 3, "frame_index": f, "prompt": "task"}) for f in range(0, 90, 3)]
+        assert out[53]["language_only"]
+        assert not out[25].get("language_only")
+        asked.add(out[3]["prompt"])
+    assert asked == {"detect red ball", "detect cardboard box", "detect lamb toy"}
 
-    plain, mixed = outs(0.0), outs(0.5)
-    asked = [m for m in mixed if m.get("identify_only")]
-    assert asked
-    assert len(asked) < len(mixed)
-    for m in asked:
-        assert m["prompt"] == rena_policy.IDENTIFY_PROMPT
-        assert m["target_boxes"]
-        assert set(m["target_boxes"]) <= {"image_0", "image_1"}
-        assert m["annotation"] in {"white plush lamb toy", "cardboard box", "plush toy", "box"}
-    kept = [(p, m) for p, m in zip(plain, mixed, strict=True) if not m.get("identify_only")]
-    assert all(p == m for p, m in kept)
+
+def test_overlay_outlines_the_skill_target_or_a_nearby_moment_and_targets_every_camera_then_the_name(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    _inventory(labels)
+    targets = set()
+    for seed in range(40):
+        out = _tasked(labels, {"overlay": 1.0}, (3, 30, 65), seed)
+        # the pick target, seen by the wrist alone at frame 30, its deploy copy the same as its track here
+        assert {k: out[30][k] for k in ("prompt", "annotation", "target_boxes", "language_only", "drop_state")} == {
+            "prompt": "detect the outlined object",
+            "annotation": "Wrist: <loc0204><loc0102><loc0281><loc0204>; white plush lamb toy",
+            "target_boxes": {"image_1": [0.1, 0.1, 0.2, 0.2]},
+            "language_only": True,
+            "drop_state": True,
+        }
+        assert out[65]["annotation"].endswith("; cardboard box")
+        assert 1 <= len(out[3]["target_boxes"]) <= 2
+        targets.add(out[3]["annotation"])
+    assert targets == {
+        "Right: <loc0320><loc0256><loc0512><loc0512> Wrist: <loc0512><loc0000><loc0896><loc0512>; white plush lamb toy",
+        f"{BALL_RIGHT} {BALL_LEFT}; red ball",
+        "Right: <loc0128><loc0000><loc0281><loc0204> Wrist: <loc0128><loc0000><loc0204><loc0102>; cardboard box",
+        "Right: <loc0320><loc0256><loc0512><loc0512> Left: <loc0307><loc0358><loc0409><loc0435>; lamb toy",
+    }
+
+
+def test_frames_no_task_fits_keep_the_prompt_they_had_without_tasks(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    _inventory(labels)
+    frames = range(10, 60, 3)
+    assert _tasked(labels, {"swap": 1.0}, frames) == _tasked(labels, {}, frames)
+    labels.with_name("inventory.jsonl").unlink()
+    assert not _tasked(labels, {"swap": 1.0}, (3,))[3].get("language_only")
+
+
+def test_tasks_that_cannot_be_built_are_refused():
+    with pytest.raises(ValueError, match="unknown tasks"):
+        rena_policy.AutolabelPrompt("x", annotate=True, tasks={"identify": 0.1})
+    with pytest.raises(ValueError, match="needs boxes_in 'image'"):
+        rena_policy.AutolabelPrompt("x", annotate=True, boxes_in="text", tasks={"overlay": 0.1})
+    with pytest.raises(ValueError, match="need annotate"):
+        rena_policy.AutolabelPrompt("x", boxes_in="image", tasks={"detect": 0.1})
 
 
 def test_frames_holding_the_object_can_be_prompted_to_pick_and_then_train_only_the_stage(tmp_path):
@@ -241,7 +320,7 @@ def test_frames_holding_the_object_can_be_prompted_to_pick_and_then_train_only_t
 
     inputs = rena_policy.RenaInputs()
     example = rena_policy.make_rena_example() | {"actions": np.zeros((4, 7), np.float32)}
-    held, asked = inputs(example | {"stage_only": True}), inputs(example | {"identify_only": True})
+    held, asked = inputs(example | {"stage_only": True}), inputs(example | {"language_only": True})
     assert (bool(held["action_loss_mask"]), bool(held["stage_loss_mask"])) == (False, True)
     assert (bool(asked["action_loss_mask"]), bool(asked["stage_loss_mask"])) == (False, False)
     assert (bool(inputs(example)["action_loss_mask"]), bool(inputs(example)["stage_loss_mask"])) == (True, True)
@@ -275,6 +354,8 @@ def test_a_prompt_mix_sets_the_share_of_each_prompt_kind(tmp_path):
 
     labels = tmp_path / "autolabel.jsonl"
     labels.write_text(json.dumps(_labels()) + "\n")
-    prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0))
+    prompter = rena_policy.AutolabelPrompt(
+        str(labels), boxes_in="image", prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0)
+    )
     prompts = {prompter({"episode_index": 3, "frame_index": 10, "prompt": "task"})["prompt"] for _ in range(50)}
     assert prompts == {"pick plush toy and place in box", "pick white plush lamb toy and place in cardboard box"}

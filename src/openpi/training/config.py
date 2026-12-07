@@ -404,9 +404,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     vl_datasets: Sequence[str] = ()
     vl_share: float = 0.0
     vl_weights: Sequence[float] = ()
-    # The share of identification samples among the robot frames that learn an annotation: the target's box drawn on,
-    # rena_policy.IDENTIFY_PROMPT, its name to learn.
-    identify: float = 0.0
+    # Each grounding task's share of the robot frames (rena_policy.AutolabelPrompt.tasks).
+    tasks: Mapping[str, float] = dataclasses.field(default_factory=dict)
     # The share of the vision-language datasets' samples that name and box their object asked as overlays
     # (vl_data.overlay).
     vl_overlay: float = 0.0
@@ -460,7 +459,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     boxes_in=self.boxes_in,
                     annotate=targets,
                     state_in_prompt=model_config.discrete_state_input,
-                    identify=self.identify if targets else 0.0,
+                    tasks=self.tasks if targets else {},
                     pick_when_holding=self.pick_when_holding,
                     prompt_mix=self.prompt_mix,
                     box_dropout=self.box_dropout,
@@ -831,13 +830,13 @@ ARGUS_SCENE_DIVERSITY = {
 
 
 def _rena_identify(name: str) -> TrainConfig:
-    """pi05_rena_tor_cotrain_argus_allcams_det with identification samples and stage-only pick prompts while the object
-    is held (LeRobotRenaDataConfig.identify, pick_when_holding), and identification holdouts of the Toronto and random
-    holdout detect frames (scripts/prepare_vl_data.py --source identify)."""
+    """pi05_rena_tor_cotrain_argus_allcams_det with overlay samples (about a twentieth of the robot frames and a quarter
+    of the VL boxes) and stage-only pick prompts while the object is held (LeRobotRenaDataConfig.tasks, vl_overlay,
+    pick_when_holding), and the identification holdouts of the Toronto and random holdout detect frames."""
     config = _rena_argus(name, batch_size=32, inventory_boxes=True, all_cameras=True)
     return dataclasses.replace(
         config,
-        data=dataclasses.replace(config.data, identify=0.25, vl_overlay=0.25, pick_when_holding=0.25),
+        data=dataclasses.replace(config.data, tasks={"overlay": 0.05}, vl_overlay=0.25, pick_when_holding=0.25),
         language_holdouts=(*config.language_holdouts, "vl/rena_identify_toronto", "vl/rena_identify_holdout"),
     )
 
@@ -1155,9 +1154,9 @@ _CONFIGS = [
     _rena_argus("pi05_rena_tor_cotrain_argus", batch_size=32),
     _rena_argus("pi05_rena_tor_cotrain_argus_bs64", batch_size=64),
     _rena_argus("pi05_rena_tor_cotrain_argus_allcams_det", batch_size=32, inventory_boxes=True, all_cameras=True),
-    # pi05_rena_tor_cotrain_argus_allcams_det with a quarter of the box-predicting samples (robot annotations and the
-    # vision-language detect sets) asked the other way round, to name the boxed object, and the stage head taught that
-    # a robot told to pick has picked once it holds the object; the held-out frames' identifications scored
+    # pi05_rena_tor_cotrain_argus_allcams_det with some robot frames and VL boxes asked the other way round, to locate
+    # and name an outlined object, and the stage head taught that a robot told to pick has picked once it holds the
+    # object; the held-out frames' identifications scored
     _rena_identify("pi05_rena_tor_cotrain_argus_identify"),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
