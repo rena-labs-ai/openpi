@@ -141,19 +141,19 @@ def multiview_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list
     return samples
 
 
-def task_job(args: tuple[int, dict, list[tuple[int, dict]], pathlib.Path, int]) -> list[dict]:
+def task_job(args: tuple[int, dict, list[tuple[int, dict]], float, pathlib.Path, int]) -> list[dict]:
     """The episode's frames as the grounding task prompted them: every camera in its slot (rena_policy.CAMERAS), the
     boxes the task outlines drawn on, as RenaInputs draws them."""
-    episode, videos, prompted, out, max_side = args
+    episode, videos, prompted, fps, out, max_side = args
     slot_of = {cam: slot for slot, cam in rena_policy.CAMERAS.items()}
-    frames = {cam: frames_at(videos[cam], [f / 25 for f, _ in prompted]) for cam in slot_of}
+    frames = {cam: frames_at(videos[cam], [f / fps for f, _ in prompted]) for cam in slot_of}
     samples = []
     for frame, data in prompted:
-        if any(frame / 25 not in frames[cam] for cam in slot_of):
+        if any(frame / fps not in frames[cam] for cam in slot_of):
             continue
         images = {}
         for cam, slot in slot_of.items():
-            image = np.asarray(frames[cam][frame / 25].convert("RGB"))
+            image = np.asarray(frames[cam][frame / fps].convert("RGB"))
             if cam in data["target_boxes"]:
                 image = rena_policy.draw_box(image, data["target_boxes"][cam])
             images[slot] = save(Image.fromarray(image), out, f"{episode:05d}_{frame:05d}_{cam}.jpg", max_side)[0]
@@ -311,7 +311,10 @@ def tasks(
                 by_episode.setdefault(rec["episode_index"], (rec, []))[1].append((frame, data))
             target = out / f"rena_{set_name}_{suffix}"
             (target / "images").mkdir(parents=True, exist_ok=True)
-            jobs = [(i, vids[rec["source_key"]], ps, target, max_side) for i, (rec, ps) in sorted(by_episode.items())]
+            jobs = [
+                (i, vids[rec["source_key"]], ps, rec["fps"], target, max_side)
+                for i, (rec, ps) in sorted(by_episode.items())
+            ]
             write(target, [s for samples in run(task_job, jobs, workers) for s in samples])
 
 

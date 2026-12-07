@@ -60,6 +60,11 @@ def main(config: str, frames: int = 20000, seed: int = 0, tune: dict[str, float]
             fits = shares(dataclasses.replace(prompter, tasks={task: 1.0}), drawn).get(task, 0.0)
             tuned[task] = round(target / robot / fits, 3) if fits else float("nan")
             print(f"  {task} fits {fits:.2%} of robot frames: share {tuned[task]} for {target:.1%} of all samples")
+        # a task that fits too few frames for its target takes what the others leave of the one draw
+        left = 1.0
+        for task in sorted(tuned, key=tuned.get):
+            tuned[task] = min(tuned[task], round(left, 3))
+            left -= tuned[task]
         print(f"tuned tasks: {tuned}")
         for k, v in shares(dataclasses.replace(prompter, tasks=tuned), drawn).items():
             print(f"  {k:13s} {v:7.2%} of robot frames  {robot * v:7.2%} of all samples")
