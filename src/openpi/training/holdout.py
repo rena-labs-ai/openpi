@@ -161,8 +161,17 @@ def load(
 
     def inputs_with(state_dropout: float):
         repack = [
-            # every frame prompted with its task, as the eval asks it: no grounding tasks or stage-only prompts
-            dataclasses.replace(t, seed=seed, state_dropout=state_dropout, tasks={}, pick_when_holding=0.0)
+            # every frame prompted with its task, as the eval asks it: no grounding tasks or stage-only prompts, and
+            # the default prompt mix with every camera's box, so every config's holdout gets the same prompts
+            dataclasses.replace(
+                t,
+                seed=seed,
+                state_dropout=state_dropout,
+                tasks={},
+                pick_when_holding=0.0,
+                prompt_mix=None,
+                box_dropout={},
+            )
             if isinstance(t, rena_policy.AutolabelPrompt)
             else t
             for t in data_config.repack_transforms.inputs
