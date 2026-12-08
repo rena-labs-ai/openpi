@@ -364,3 +364,94 @@ def test_a_prompt_mix_sets_the_share_of_each_prompt_kind(tmp_path):
     )
     prompts = {prompter({"episode_index": 3, "frame_index": 10, "prompt": "task"})["prompt"] for _ in range(50)}
     assert prompts == {"pick plush toy and place in box", "pick white plush lamb toy and place in cardboard box"}
+
+
+# The pick target at rest, then lifted, and the container, on the right camera; each deploy copy pointed a little off.
+AT_REST, LIFTING, LIFTED = [0.1, 0.1, 0.2, 0.2], [0.1, 0.0, 0.2, 0.1], [0.1, 0.0, 0.2, 0.05]
+AT_REST_DEPLOY, LIFTING_DEPLOY, LIFTED_DEPLOY = [0.12, 0.1, 0.2, 0.2], [0.12, 0.0, 0.2, 0.1], [0.12, 0.0, 0.2, 0.05]
+BIN, BIN_DEPLOY = [0.5, 0.5, 0.9, 0.9], [0.52, 0.5, 0.9, 0.9]
+PICK, PLACE = "pick white plush lamb toy", "place white plush lamb toy in cardboard box"
+
+
+def _tracked_labels(tmp_path):
+    """Pick from frame 0 to 60, place from 60 to 120 at 25 fps, each tracked on the right camera."""
+    rec = _labels()
+    for sk, frames, track, deploy in (
+        (rec["skills"][0], [0, 30, 55], [AT_REST, LIFTING, LIFTED], [AT_REST_DEPLOY, LIFTING_DEPLOY, LIFTED_DEPLOY]),
+        (rec["skills"][1], [60, 90, 119], [BIN, BIN, [0.5, 0.5, 0.8, 0.8]], [BIN_DEPLOY, BIN_DEPLOY, BIN_DEPLOY]),
+    ):
+        sk["track"] = {"image_0": {"frames": frames, "labels": [{"box": b} for b in track]}}
+        sk["deploy"] = {"image_0": {"frames": frames, "labels": [{"box": b} for b in deploy]}}
+    rec["skills"][0]["done"], rec["skills"][1]["done"] = 60, 110
+    del rec["argus_labels"]
+    labels = tmp_path / "autolabel.jsonl"
+    labels.write_text(json.dumps(rec) + "\n")
+    return labels
+
+
+def _drawn(labels, frame, kinds=(0.0, 0.0, 1.0), **kw):
+    from autolabel_prompts import Mix
+
+    mix = Mix(task=kinds[0], skill=kinds[1], boxes=kinds[2], nameless=0.0, class_names=0.0)
+    outs = []
+    for seed in range(60):
+        prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", prompt_mix=mix, seed=seed, **kw)
+        outs.append(prompter({"episode_index": 3, "frame_index": frame, "prompt": "task", "task_stage": 2}))
+    return outs
+
+
+def _boxes(outs):
+    return {json.dumps(o["target_boxes"].get("image_0")) for o in outs}
+
+
+def test_sticky_box_prompts_keep_the_boxes_seen_when_the_command_was_issued(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _tracked_labels(tmp_path)
+    # late in the pick the object is lifted, but a pick command was issued at the pick's start
+    assert _boxes(_drawn(labels, 55, box_timing="sticky")) == {json.dumps(AT_REST), json.dumps(AT_REST_DEPLOY)}
+    assert _boxes(_drawn(labels, 115, box_timing="sticky")) == {json.dumps(BIN), json.dumps(BIN_DEPLOY)}
+    # requeried, the boxes follow the object up to 2 s back
+    assert _boxes(_drawn(labels, 55)) == {
+        json.dumps(b) for b in (AT_REST, LIFTING, LIFTED, AT_REST_DEPLOY, LIFTING_DEPLOY, LIFTED_DEPLOY)
+    }
+
+
+def test_overlap_frames_either_side_of_pick_done_are_prompted_to_pick_or_place_and_train_actions_and_stage(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _tracked_labels(tmp_path)
+    inputs = rena_policy.RenaInputs()
+    example = rena_policy.make_rena_example() | {"actions": np.zeros((4, 7), np.float32)}
+    boxes_of = {
+        PICK: {json.dumps(AT_REST), json.dumps(AT_REST_DEPLOY)},
+        PLACE: {json.dumps(BIN), json.dumps(BIN_DEPLOY)},
+    }
+    # 0.5 s before pick done (frame 60) to 1 s after: frames 48 to 84
+    for frame in (48, 59, 60, 84):
+        outs = _drawn(labels, frame, box_timing="sticky", overlap_s=(0.5, 1.0))
+        assert {o["prompt"] for o in outs} == {PICK, PLACE}
+        for o in outs:
+            assert _boxes([o]) <= boxes_of[o["prompt"]]
+            model_in = inputs(example | o)
+            assert (
+                int(model_in["task_stage"]),
+                bool(model_in["action_loss_mask"]),
+                bool(model_in["stage_loss_mask"]),
+            ) == (
+                2,
+                True,
+                True,
+            )
+    for frame in (47, 85):
+        outs = _drawn(labels, frame, box_timing="sticky", overlap_s=(0.5, 1.0))
+        assert outs == _drawn(labels, frame, box_timing="sticky")
+
+
+def test_overlap_frames_prompted_with_the_skill_the_scene_is_not_in_have_no_annotation(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _tracked_labels(tmp_path)
+    outs = _drawn(labels, 55, kinds=(0.0, 1.0, 0.0), annotate=True, overlap_s=(0.5, 1.0))
+    # the pick skill's clean box at the frame, as the skill prompt gives no box
+    assert {(o["prompt"], o["annotation"]) for o in outs} == {
+        (PICK, "Right: <loc0128><loc0102><loc0166><loc0204>"),
+        (PLACE, ""),
+    }

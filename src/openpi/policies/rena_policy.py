@@ -146,6 +146,16 @@ def skill_boxes(sk: dict, frame: int, copy: str = "track") -> dict[str, list[flo
     return {cam: label["box"] for cam, label in boxes_at(sk, frame, copy).items() if label}
 
 
+def held_at(sk: dict, frame: int) -> dict:
+    """The skill with each camera's label in its clean track and its deploy copy those at the frame, on every frame."""
+    from autolabel_prompts import boxes_at
+
+    return sk | {
+        copy: {c: {"frames": [frame], "labels": [label]} for c, label in boxes_at(sk, frame, copy).items()}
+        for copy in ("track", "deploy")
+    }
+
+
 def without_parentheticals(text: str) -> str:
     """argus's text without the parentheticals it tells like objects apart with ("(left)"), as commands drop them."""
     return re.sub(r"\s*\(.*?\)", "", text)
@@ -216,6 +226,14 @@ class AutolabelPrompt(transforms.DataTransformFn):
     # Each camera's chance of having its box left out of a box prompt, as a grounder misses the target on some
     # cameras; at least one camera keeps its box.
     box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    # When a box prompt's boxes were seen: "requery" up to the mix's requery_s before the frame, as a policy that
+    # re-points every few seconds sends them; "sticky" when the skill's command was issued, as the deployed grounder
+    # points once per command and serving keeps that box (the pick's start, the place's start or its overlap's).
+    box_timing: Literal["requery", "sticky"] = "requery"
+    # Seconds before and after a pick-and-place recording's pick done in which a skill or box prompt is the pick or the
+    # place skill alike, both training actions and stage, as a robot may be told to place a little early or late.
+    # Frames prompted with the skill the scene is not in get no annotation, as it describes the scene's skill.
+    overlap_s: tuple[float, float] = (0.0, 0.0)
 
     def __post_init__(self):
         if unknown := set(self.tasks) - set(TASKS):
@@ -268,8 +286,10 @@ class AutolabelPrompt(transforms.DataTransformFn):
         episode, frame = int(data.pop("episode_index")), int(data.pop("frame_index"))
         # fresh entropy by default: DataLoader workers share numpy's global seed
         rng = np.random.default_rng(None if self.seed is None else (self.seed, episode, frame))
+        other_skill = False
         if (rec := self._records.get(episode)) is not None:
-            text, boxes = sample(rec, frame, rng, self.mix)
+            commanded, other_skill = self._as_commanded(rec, frame, rng)
+            text, boxes = sample(commanded, frame, rng, self.mix)
             boxes = self._dropped(boxes, rng)
             if self.boxes_in == "text":
                 data["prompt"] = with_boxes(text, boxes, rec["image_sizes"], self.mix.input_px)
@@ -281,7 +301,7 @@ class AutolabelPrompt(transforms.DataTransformFn):
             # the instruction's names as often as the prompts use them, drawn after the prompt's so those stay as they were
             names = class_names(rec) if rec is not None and rng.random() < self.mix.class_names else None
             data["annotation"] = (
-                "" if rec is None else annotation(rec, frame, boxes=not boxes, names=names, prompt=text)
+                "" if rec is None or other_skill else annotation(rec, frame, boxes=not boxes, names=names, prompt=text)
             )
         data["drop_state"] = bool(rng.random() < self.state_dropout)
         if self.annotate and self.state_in_prompt and not data["drop_state"]:
@@ -292,6 +312,37 @@ class AutolabelPrompt(transforms.DataTransformFn):
         if rec is not None and self.tasks and not data.get("stage_only"):
             data |= self._task(rec, frame, rng)
         return data
+
+    def overlap(self, rec: dict) -> range:
+        """The frames of a pick-and-place recording, overlap_s around its pick done, whose skill or box prompt is the
+        pick or the place skill alike; none in other recordings."""
+        by = {sk["name"]: sk for sk in rec["skills"]}
+        pick, place = by.get("pick"), by.get("place")
+        if pick is None or place is None or not any(self.overlap_s):
+            return range(0)
+        before, after = (round(s * rec["fps"]) for s in self.overlap_s)
+        return range(max(pick["start"], pick["done"] - before), pick["done"] + after)
+
+    def _as_commanded(self, rec: dict, frame: int, rng: np.random.Generator) -> tuple[dict, bool]:
+        """The labels the frame's prompt is drawn from, and whether its skill is not the one the scene is in. With
+        sticky box timing, each skill's boxes are held at its command. In the overlap, the pick or the place skill is
+        drawn alike, and the place skill's start moved to put the frame in the one drawn."""
+        window = self.overlap(rec)
+        skills = rec["skills"]
+        if self.box_timing == "sticky":
+            skills = [
+                held_at(sk, min(sk["start"], window.start) if sk["name"] == "place" and window else sk["start"])
+                for sk in skills
+            ]
+        if frame not in window:
+            return rec | {"skills": skills}, False
+        from autolabel_prompts import skill_at
+
+        prompted = "place" if rng.random() < 0.5 else "pick"
+        if prompted == skill_at(rec, frame)["name"]:
+            return rec | {"skills": skills}, False
+        start = frame if prompted == "place" else frame + 1
+        return rec | {"skills": [sk | {"start": start} if sk["name"] == "place" else sk for sk in skills]}, True
 
     def _task(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
         """The frame as the grounding task drawn for it: a language target alone, with the state left out of the
