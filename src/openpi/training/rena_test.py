@@ -27,6 +27,29 @@ def test_command_anchor_makes_joint_actions_relative_to_the_last_command_and_bac
     np.testing.assert_allclose(back["actions"], chunk[1:], atol=1e-6)
 
 
+def test_measured_prompt_shows_the_measured_joints_while_actions_stay_relative_to_the_command():
+    state = np.array([0.0, -1.0, 1.0, 0.5, 0.0, 0.0, 0.3], np.float32)
+    prev = np.array([0.1, -0.9, 1.1, 0.6, 0.1, 0.1, 0.9], np.float32)
+    chunk = np.stack([prev, prev + 0.2, prev + 0.4]).astype(np.float32)
+    data = rena_policy.AnchorOnCommand(measured_prompt=True)(
+        rena_policy.SplitPrevAction()({"observation.state": state, "actions": chunk})
+    )
+    np.testing.assert_allclose(data["observation.prompt_state"], state)
+    np.testing.assert_allclose(data["observation.state"], [0.1, -0.9, 1.1, 0.6, 0.1, 0.1, 0.3])
+
+    class Recorder:
+        def tokenize(self, prompt, state, *, drop_state):
+            self.state = state
+            return np.zeros(4, np.int32), np.ones(4, bool)
+
+    tokenizer = Recorder()
+    out = _transforms.TokenizePrompt(tokenizer, discrete_state_input=True)(
+        {"prompt": "pick", "state": data["observation.state"], "prompt_state": data["observation.prompt_state"]}
+    )
+    np.testing.assert_allclose(tokenizer.state, state)
+    assert "prompt_state" not in out
+
+
 def test_per_timestep_stats_map_each_steps_quantiles_to_minus_one_and_one_and_round_trip():
     q01 = np.stack([np.full(7, -0.1 * (k + 1)) for k in range(3)])
     q99 = -q01

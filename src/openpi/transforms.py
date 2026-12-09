@@ -268,9 +268,11 @@ class TokenizePrompt(DataTransformFn):
             raise ValueError("Prompt is required")
         # Set per sample by a training-only transform (rena_policy.AutolabelPrompt): leave the state out of the prompt.
         drop_state = bool(data.pop("drop_state", False))
+        # A state shown in the prompt apart from the one actions are relative to (rena_policy.AnchorOnCommand).
+        prompt_state = data.pop("prompt_state", None)
 
         if self.discrete_state_input:
-            if (state := data.get("state", None)) is None:
+            if (state := data.get("state", None) if prompt_state is None else prompt_state) is None:
                 raise ValueError("State is required.")
         else:
             state = None

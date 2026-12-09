@@ -102,6 +102,8 @@ class RenaInputs(transforms.DataTransformFn):
             "image_mask": dict.fromkeys(CAMERAS, np.True_) | {"grounded_rgb": np.False_},
             "state": np.asarray(data["observation.state"], dtype=np.float32),
         }
+        if "observation.prompt_state" in data:
+            inputs["prompt_state"] = np.asarray(data["observation.prompt_state"], dtype=np.float32)
         if "actions" in data:
             inputs["actions"] = np.asarray(data["actions"], dtype=np.float32)
             # AutolabelPrompt's stage-only frames train the stage head alone, its grounding tasks the language target
@@ -489,12 +491,19 @@ class SplitPrevAction(transforms.DataTransformFn):
 class AnchorOnCommand(transforms.DataTransformFn):
     """The joint state replaced by the joint targets commanded the step before (observation.prev_action), so actions
     are relative to the last command, not to where the arm sagged or lagged to; the gripper stays measured. The
-    policy's state is that command from here on, also in the outputs, where AbsoluteActions adds it back."""
+    policy's state is that command from here on, also in the outputs, where AbsoluteActions adds it back.
+
+    measured_prompt: the prompt shows the measured joints instead (observation.prompt_state), so the policy sees where
+    the arm actually is, sagging or stopped against something, while its actions stay relative to the command."""
+
+    measured_prompt: bool = False
 
     def __call__(self, data: dict) -> dict:
         data = dict(data)
         prev = np.asarray(data.pop("observation.prev_action"), dtype=np.float32)
         state = np.array(data["observation.state"], dtype=np.float32)
+        if self.measured_prompt:
+            data["observation.prompt_state"] = state.copy()
         state[..., :6] = prev[..., :6]
         data["observation.state"] = state
         return data

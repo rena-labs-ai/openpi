@@ -400,6 +400,9 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # What each chunk's joint actions are relative to: the measured joints at its first frame, or the joint targets
     # commanded the step before (rena_policy.AnchorOnCommand), which carry no tracking lag or sag.
     anchor: Literal["state", "command"] = "state"
+    # The joints the prompt's state shows with anchor "command": that command, or the measured joints
+    # (rena_policy.AnchorOnCommand.measured_prompt).
+    prompt_state: Literal["command", "measured"] = "command"
     # Action norm stats over all steps of a chunk, or one per step, as scripts/compute_rena_norm_stats.py writes them.
     action_norm: Literal["global", "per_timestep"] = "global"
     # Leave the recordings whose joint commands step (rena_stepped) out of training; the holdout keeps them.
@@ -444,6 +447,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             kept = split["train"] | split["holdout"] if episodes is None else episodes
             episodes = kept - rena_stepped.stepped_episodes(self.dataset_dir)
         command = self.anchor == "command"
+        if self.prompt_state == "measured" and not command:
+            raise ValueError("prompt_state 'measured' needs anchor 'command': with anchor 'state' the state is measured")
         targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
         fast = targets and model_config.fast_targets
         repack_transform = _transforms.Group(
@@ -494,7 +499,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         delta_action_mask = _transforms.make_bool_mask(6, -1)
         data_transforms = _transforms.Group(
             inputs=[
-                *([rena_policy.AnchorOnCommand()] if command else []),
+                *([rena_policy.AnchorOnCommand(measured_prompt=self.prompt_state == "measured")] if command else []),
                 rena_policy.RenaInputs(),
                 _transforms.DeltaActions(delta_action_mask),
                 *([_transforms.FASTActions(fast_stats)] if fast_stats is not None else []),
@@ -871,7 +876,9 @@ GROUNDING_HOLDOUTS = tuple(
 )
 
 
-def _rena_grounding(name: str, *, lora: bool = False, sticky: bool = False, balance: bool = False) -> TrainConfig:
+def _rena_grounding(
+    name: str, *, lora: bool = False, sticky: bool = False, balance: bool = False, measured_prompt: bool = False
+) -> TrainConfig:
     """pi05_rena_tor_cotrain_argus_identify's recipe for grounding: the robot frames mostly prompted with boxes, some
     cameras' boxes left out as the deployed grounder misses them, and a few frames teaching the backbone to locate
     objects (rena_policy.TASKS); the VL share on boxes with names (Pantheon's and our episodes' dense inventory boxes,
@@ -885,7 +892,10 @@ def _rena_grounding(name: str, *, lora: bool = False, sticky: bool = False, bala
 
     balance: the robot frames drawn task by task (rena_task_weights_v4.json: object and container tasks at frames^0.5,
     each object scaled by how much effort its grasps take in our recordings, upright and lying cans apart), and a
-    1e-4 z-loss on the target tokens."""
+    1e-4 z-loss on the target tokens.
+
+    measured_prompt: the prompt's state shows the measured joints in place of the last command, its actions still
+    relative to that command."""
     pantheon = {}
     for d, w in PANTHEON_WEIGHTS.items():
         multi = d in ARGUS_MULTI_CAMERA
@@ -920,6 +930,8 @@ def _rena_grounding(name: str, *, lora: bool = False, sticky: bool = False, bala
         data = dataclasses.replace(data, box_timing="sticky", overlap_s=(0.5, 1.0), pick_when_holding=0.0)
     if balance:
         data = dataclasses.replace(data, task_weights="rena_task_weights_v4.json")
+    if measured_prompt:
+        data = dataclasses.replace(data, prompt_state="measured")
     return dataclasses.replace(
         config,
         batch_size=32,
@@ -1269,6 +1281,14 @@ _CONFIGS = [
     _rena_grounding("pi05_rena_tor_cotrain_grounding_sticky_lora", lora=True, sticky=True),
     # pi05_rena_tor_cotrain_grounding_sticky_lora with the robot frames drawn task by task and a z-loss on the targets
     _rena_grounding("pi05_rena_tor_cotrain_grounding_sticky_balance_lora", lora=True, sticky=True, balance=True),
+    # pi05_rena_tor_cotrain_grounding_sticky_balance_lora with the measured joints in the prompt's state
+    _rena_grounding(
+        "pi05_rena_tor_cotrain_grounding_sticky_balance_measured_lora",
+        lora=True,
+        sticky=True,
+        balance=True,
+        measured_prompt=True,
+    ),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",

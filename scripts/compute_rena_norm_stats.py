@@ -51,7 +51,7 @@ def main(config_name: str, out_dir: pathlib.Path | None = None) -> None:
     root = factory.dataset_dir
     files = sorted((root / "data").rglob("episode_*.parquet"))
     keep = set(data_config.episodes) if data_config.episodes is not None else None
-    states, actions = [], []
+    states, actions, measured = [], [], []
     for f in files:
         if keep is not None and int(f.stem.split("_")[1]) not in keep:
             continue
@@ -60,12 +60,15 @@ def main(config_name: str, out_dir: pathlib.Path | None = None) -> None:
         st, ac = model_view(s, chunks(s, a, config.model.action_horizon, data_config.action_lookback), factory.anchor)
         states.append(st)
         actions.append(ac)
+        measured.append(s)
     state, action = np.concatenate(states), np.concatenate(actions)
     per_step = factory.action_norm == "per_timestep"
     norm = {
         "state": stats(state, 0),
         "actions": stats(action, 0) if per_step else stats(action.reshape(-1, action.shape[-1]), 0),
     }
+    if factory.prompt_state == "measured":  # the prompt's state is the measured joints, as recorded
+        norm["prompt_state"] = stats(np.concatenate(measured), 0)
     if isinstance(config.model, pi0_config.Pi0Config) and config.model.language_targets and config.model.fast_targets:
         norm["fast_actions"] = stats(action.reshape(-1, action.shape[-1]), 0)
     out = out_dir or config.assets_dirs / data_config.asset_id
