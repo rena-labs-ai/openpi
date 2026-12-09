@@ -403,6 +403,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # The joints the prompt's state shows with anchor "command": that command, or the measured joints
     # (rena_policy.AnchorOnCommand.measured_prompt).
     prompt_state: Literal["command", "measured"] = "command"
+    # A JSON list beside this module of episodes left out of the split, as recordings whose measured joints are wrong.
+    exclude_episodes: str | None = None
     # Action norm stats over all steps of a chunk, or one per step, as scripts/compute_rena_norm_stats.py writes them.
     action_norm: Literal["global", "per_timestep"] = "global"
     # Leave the recordings whose joint commands step (rena_stepped) out of training; the holdout keeps them.
@@ -443,6 +445,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         # A serving host builds this config without the dataset; training without the labels fails at its first prompt.
         split = rena_split(labels, self.site_holdout) if labels.exists() else None
         episodes = None if split is None or self.split == "all" else split[self.split]
+        if episodes is not None and self.exclude_episodes is not None:
+            episodes = episodes - set(json.loads((pathlib.Path(__file__).parent / self.exclude_episodes).read_text()))
         if split is not None and self.drop_stepped and self.split == "train":
             kept = split["train"] | split["holdout"] if episodes is None else episodes
             episodes = kept - rena_stepped.stepped_episodes(self.dataset_dir)
@@ -895,7 +899,8 @@ def _rena_grounding(
     1e-4 z-loss on the target tokens.
 
     measured_prompt: the prompt's state shows the measured joints in place of the last command, its actions still
-    relative to that command."""
+    relative to that command, without pnp_15's recordings whose measured joint 1 does not follow its command
+    (rena_joint1_faults_v4.json)."""
     pantheon = {}
     for d, w in PANTHEON_WEIGHTS.items():
         multi = d in ARGUS_MULTI_CAMERA
@@ -931,7 +936,7 @@ def _rena_grounding(
     if balance:
         data = dataclasses.replace(data, task_weights="rena_task_weights_v4.json")
     if measured_prompt:
-        data = dataclasses.replace(data, prompt_state="measured")
+        data = dataclasses.replace(data, prompt_state="measured", exclude_episodes="rena_joint1_faults_v4.json")
     return dataclasses.replace(
         config,
         batch_size=32,
