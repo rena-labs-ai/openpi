@@ -614,3 +614,34 @@ def test_a_box_names_policy_gets_the_target_by_the_name_gemini_gave_what_it_boxe
         "place plush toy in blue plastic bin",
         "pick nothing",
     ]
+
+
+def test_a_tracked_box_names_policy_names_the_target_and_takes_later_wrist_boxes_from_the_tracker():
+    prompts, wrist_boxes, started = [], [], []
+
+    def locate(images, command, what):
+        return {"image_0": [0.1, 0.1, 0.2, 0.2], "image_1": [0.4, 0.4, 0.6, 0.6], "image_2": None}, "crushed soda can"
+
+    class _Tracker:
+        def start(self, images, boxes):
+            started.append(boxes)
+
+        def stop(self):
+            pass
+
+        def latest(self):
+            return [0.5, 0.5, 0.7, 0.7], 0.3
+
+    class _Policy:
+        def infer(self, obs):
+            prompts.append(obs["prompt"])
+            wrist_boxes.append(obs["target_boxes"].get(rena_policy.WRIST_CAMERA))
+            return {"actions": np.zeros((2, 7))}
+
+    boxes = rena_policy.StaticBoxes(_Policy(), locate, "image", wrist_tracker=_Tracker(), named=True)
+    images = {f"observation.images.{cam}": np.zeros((4, 4, 3), np.uint8) for cam in rena_policy.CAMERAS.values()}
+    for _ in range(2):
+        boxes.infer({**images, "observation.state": np.zeros(7, np.float32), "prompt": "pick trash"})
+    assert started == [{"image_0": [0.1, 0.1, 0.2, 0.2], "image_1": [0.4, 0.4, 0.6, 0.6]}]
+    assert prompts == ["pick crushed soda can", "pick crushed soda can"]
+    assert wrist_boxes == [[0.4, 0.4, 0.6, 0.6], [0.5, 0.5, 0.7, 0.7]]

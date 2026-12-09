@@ -51,14 +51,15 @@ class Roster:
     "+wristboxes" with the target's name left out of the prompt the model gets ("pick object"), and with
     "trackedboxes": true as "<id>+trackedboxes", whose later requests get the wrist box SAM tracks through the robot's
     wrist stream (Roster.tracker), and with "box_names": true as "<id>+box_names", which is "+boxes" with the target
-    called by the name Gemini gives for what it boxed, in the same answer as its boxes (gemini_locate named)."""
+    called by the name Gemini gives for what it boxed, in the same answer as its boxes (gemini_locate named), and with
+    "tracked_box_names": true as "<id>+tracked_box_names", which is "+trackedboxes" with the target named that way."""
 
     path: str
     # Where each Gemini answer is kept, with the frames it saw.
     boxes_dir: str = "boxes"
     # If set, every request each id answers is recorded in <record_dir>/<id>/ as the model got it, boxes included.
     record_dir: str | None = None
-    # host:port of rena-autolabel's track_server, for models with "trackedboxes".
+    # host:port of rena-autolabel's track_server, for models with "trackedboxes" or "tracked_box_names".
     tracker: str | None = None
     # The client is rena-sim: chunks play at the simulator's pace, so CommandAnchor and StaticBoxes go by the arm, not
     # the clock.
@@ -222,22 +223,23 @@ def create_roster(
         served(m["id"]).infer(rena_policy.make_rena_example())
         logging.info("Loaded %s (%s) from %s", m["id"], m["config"], m["dir"])
         policies[m["id"]] = served(m["id"])
-        for kind, wrist_first in (
-            ("boxes", False),
-            ("wristboxes", True),
-            ("namelessboxes", True),
-            ("trackedboxes", True),
-            ("box_names", False),
+        for kind, wrist_first, tracked, named in (
+            ("boxes", False, False, False),
+            ("wristboxes", True, False, False),
+            ("namelessboxes", True, False, False),
+            ("trackedboxes", True, True, False),
+            ("box_names", False, False, True),
+            ("tracked_box_names", True, True, True),
         ):
             if m.get(kind):
                 min_box_area = SIM_MIN_BOX_AREA if roster.sim else MIN_BOX_AREA
-                if kind == "box_names":
+                if named:
                     named_locate = named_locate or gemini_locate(
                         pathlib.Path(roster.boxes_dir), min_box_area=min_box_area, named=True
                     )
                 else:
                     locate = locate or gemini_locate(pathlib.Path(roster.boxes_dir), min_box_area=min_box_area)
-                if kind == "trackedboxes" and tracker is None:
+                if tracked and tracker is None:
                     if roster.tracker is None:
                         raise ValueError(f"{m['id']} asks for trackedboxes, but the roster has no tracker address")
                     from track_server import TrackerClient
@@ -245,13 +247,13 @@ def create_roster(
                     tracker = TrackerClient(roster.tracker)
                 policies[f"{m['id']}+{kind}"] = rena_policy.StaticBoxes(
                     served(f"{m['id']}+{kind}"),
-                    named_locate if kind == "box_names" else locate,
+                    named_locate if named else locate,
                     train_config.data.boxes_in,
                     wrist_first=wrist_first,
-                    wrist_tracker=tracker if kind == "trackedboxes" else None,
+                    wrist_tracker=tracker if tracked else None,
                     sim=roster.sim,
                     nameless=kind == "namelessboxes",
-                    named=kind == "box_names",
+                    named=named,
                 )
     return policies, doc["default"]
 
