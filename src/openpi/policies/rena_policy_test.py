@@ -586,3 +586,31 @@ def test_overlap_frames_prompted_with_the_skill_the_scene_is_not_in_have_no_anno
         (PICK, "Right: <loc0128><loc0102><loc0166><loc0204>"),
         (PLACE, ""),
     }
+
+
+def test_a_box_names_policy_gets_the_target_by_the_name_gemini_gave_what_it_boxed_once_per_trial():
+    named, prompts = [], []
+
+    def locate(images, command, what):
+        return {"image_0": [0.1, 0.1, 0.2, 0.2], "image_2": None} if "nothing" not in what else {}
+
+    def name(images, boxes, command):
+        named.append((command, sorted(boxes)))
+        return "grey elephant plush toy" if command.startswith("pick") else "blue plastic bin"
+
+    class _Policy:
+        def infer(self, obs):
+            prompts.append(obs["prompt"])
+            return {"actions": np.zeros((2, 7))}
+
+    boxes = rena_policy.StaticBoxes(_Policy(), locate, "image", name=name)
+    images = {f"observation.images.{cam}": np.zeros((4, 4, 3), np.uint8) for cam in rena_policy.CAMERAS.values()}
+    for prompt in ("pick plush toy", "pick plush toy", "place plush toy in bin", "pick nothing"):
+        boxes.infer({**images, "observation.state": np.zeros(7, np.float32), "prompt": prompt})
+    assert named == [("pick up the plush toy", ["image_0"]), ("place the plush toy in the bin", ["image_0"])]
+    assert prompts == [
+        "pick grey elephant plush toy",
+        "pick grey elephant plush toy",
+        "place plush toy in blue plastic bin",
+        "pick nothing",
+    ]

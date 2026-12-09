@@ -50,7 +50,8 @@ class Roster:
     request of a trial gets the wrist camera's box too, with "namelessboxes": true as "<id>+namelessboxes", which is
     "+wristboxes" with the target's name left out of the prompt the model gets ("pick object"), and with
     "trackedboxes": true as "<id>+trackedboxes", whose later requests get the wrist box SAM tracks through the robot's
-    wrist stream (Roster.tracker)."""
+    wrist stream (Roster.tracker), and with "box_names": true as "<id>+box_names", which is "+boxes" with the target
+    called by the name Gemini gives for what it boxed (gemini_name)."""
 
     path: str
     # Where each Gemini answer is kept, with the frames it saw.
@@ -203,6 +204,7 @@ def create_roster(
     policies = {}
     locate = None
     tracker = None
+    name = None
 
     def recorded(policy: _policy.Policy, mid: str) -> _base_policy.BasePolicy:
         return _policy.PolicyRecorder(policy, f"{roster.record_dir}/{mid}") if roster.record_dir else policy
@@ -225,6 +227,7 @@ def create_roster(
             ("wristboxes", True),
             ("namelessboxes", True),
             ("trackedboxes", True),
+            ("box_names", False),
         ):
             if m.get(kind):
                 locate = locate or gemini_locate(
@@ -236,6 +239,8 @@ def create_roster(
                     from track_server import TrackerClient
 
                     tracker = TrackerClient(roster.tracker)
+                if kind == "box_names":
+                    name = name or gemini_name()
                 policies[f"{m['id']}+{kind}"] = rena_policy.StaticBoxes(
                     served(f"{m['id']}+{kind}"),
                     locate,
@@ -244,6 +249,7 @@ def create_roster(
                     wrist_tracker=tracker if kind == "trackedboxes" else None,
                     sim=roster.sim,
                     nameless=kind == "namelessboxes",
+                    name=name if kind == "box_names" else None,
                 )
     return policies, doc["default"]
 
@@ -306,6 +312,39 @@ def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA
         return {cam: None if cam in specks or not box else grow_box(box) for cam, box in boxes.items()}
 
     return locate
+
+
+# rena-al's name_targets.py, which named the real eval targets and, through sim_name_assets.py, the sim's name_box ones.
+NAME_PROMPT = (
+    "A robot was told to {command!r}. The red box in each camera view marks the object meant. Name that object in a "
+    "few words, specific enough to tell it apart from everything else in the scene: its colour, its kind, and a brand "
+    "or print if one is visible, for example 'silver Sapporo can' or 'white striped t-shirt'. Name only the boxed "
+    "object, as a noun phrase without an article."
+)
+
+
+def gemini_name():
+    """A StaticBoxes name: Gemini sees each camera that has a box with it drawn in red and names the boxed object."""
+    import cv2
+    from vlm_point import Gemini
+
+    gemini = Gemini()
+    schema = {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}
+
+    def name(images: dict, boxes: dict, command: str) -> str | None:
+        views = []
+        for cam, box in boxes.items():
+            h, w = images[cam].shape[:2]
+            bgr = np.ascontiguousarray(images[cam][..., ::-1])
+            cv2.rectangle(bgr, (int(box[0] * w), int(box[1] * h)), (int(box[2] * w), int(box[3] * h)), (0, 0, 255), 3)
+            views.append(bgr)
+        try:
+            return gemini.ask(views, NAME_PROMPT.format(command=command), schema)["name"].strip() or None
+        except Exception:
+            logging.exception("Gemini gave no name; the prompt keeps the operator's")
+            return None
+
+    return name
 
 
 def main(args: Args) -> None:

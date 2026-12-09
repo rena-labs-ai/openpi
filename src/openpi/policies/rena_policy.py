@@ -603,6 +603,14 @@ def nameless_prompt(prompt: str) -> str:
     return compose("pick", "object")
 
 
+def renamed_prompt(prompt: str, name: str) -> str:
+    """A pick or place skill prompt with its boxed target, the object of a pick or the container of a place, called
+    by `name`."""
+    if m := _PLACE.match(prompt):
+        return f"place {m['obj']} {m['prep']} {name}"
+    return f"pick {name}"
+
+
 class WristSource(Protocol):
     """Where the wrist box comes from after a trial's first request (wrist_tracker.WristTracker through a TrackerClient):
     start() gives it that request's frames and Gemini's box in each camera that sees the target, latest() is its newest
@@ -625,7 +633,9 @@ class StaticBoxes(_base_policy.BasePolicy):
     box, while it is no older than training's were (wrist_max_age_s). A trial starts when the prompt changes or after a
     pause in requests longer than `new_trial_after_s`, or with sim when the arm has been reset (sim_same_trial: a
     simulator's requests come at its own pace); other prompts pass through. With nameless, the policy gets the prompt
-    without the target's name (nameless_prompt), as a third of training's box prompts were; the locate still gets it."""
+    without the target's name (nameless_prompt), as a third of training's box prompts were; the locate still gets it.
+    With name (images by camera, the boxes found, command -> a name or None), the trial's prompt calls the target by
+    the name it gives for what the boxes hold (renamed_prompt), as the sim's name_box prompts did."""
 
     def __init__(
         self,
@@ -639,9 +649,11 @@ class StaticBoxes(_base_policy.BasePolicy):
         wrist_max_age_s: float = 2.0,
         sim: bool = False,
         nameless: bool = False,
+        name: Callable[[dict[str, np.ndarray], dict[str, list[float]], str], str | None] | None = None,
     ):
         self._policy, self._locate, self._boxes_in, self._sim = policy, locate, boxes_in, sim
-        self._nameless = nameless
+        self._nameless, self._name = nameless, name
+        self._target_name: str | None = None
         self._new_trial_after_s = new_trial_after_s
         self._tracker, self._wrist_max_age_s = wrist_tracker, wrist_max_age_s
         wrist = wrist_first or wrist_tracker is not None
@@ -671,6 +683,7 @@ class StaticBoxes(_base_policy.BasePolicy):
             wrist_max_age_s=self._wrist_max_age_s,
             sim=self._sim,
             nameless=self._nameless,
+            name=self._name,
         )
 
     def infer(self, obs: dict) -> dict:
@@ -689,9 +702,11 @@ class StaticBoxes(_base_policy.BasePolicy):
             self._boxes = {cam: found[cam] for cam in self._cameras if found.get(cam)}
             self._sizes = {cam: (im.shape[1], im.shape[0]) for cam, im in images.items()}
             self._prompt = prompt
+            seen = {cam: box for cam, box in found.items() if box}
+            self._target_name = self._name(images, seen, question[0]) if self._name and seen else None
             if self._tracker and (seen := {cam: box for cam, box in found.items() if box}):
                 self._tracker.start(images, seen)
-            logging.info("New trial %r: boxes %s", prompt, self._boxes)
+            logging.info("New trial %r: boxes %s, named %r", prompt, self._boxes, self._target_name)
         boxes = {cam: box for cam, box in self._boxes.items() if first or cam in STATIC_BOX_CAMERAS}
         if self._tracker and not first:
             box, age = self._tracker.latest()
@@ -700,6 +715,8 @@ class StaticBoxes(_base_policy.BasePolicy):
         obs = dict(obs)
         if self._nameless:
             obs["prompt"] = nameless_prompt(prompt)
+        elif self._target_name:
+            obs["prompt"] = renamed_prompt(prompt, self._target_name)
         if self._boxes_in == "text":
             from autolabel_prompts import with_boxes
 
