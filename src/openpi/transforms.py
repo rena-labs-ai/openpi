@@ -159,10 +159,11 @@ class Unnormalize(DataTransformFn):
         if self.norm_stats is None:
             return data
 
-        # Make sure that all the keys in the norm stats are present in the data.
+        # Make sure that all the keys in the norm stats are present in the data, apart from the prompt's state, which
+        # only the inputs carry.
         return apply_tree(
             data,
-            self.norm_stats,
+            {k: v for k, v in self.norm_stats.items() if k != "prompt_state"},
             self._unnormalize_quantile if self.use_quantiles else self._unnormalize,
             strict=True,
         )

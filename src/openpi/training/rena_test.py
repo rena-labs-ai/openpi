@@ -49,6 +49,13 @@ def test_measured_prompt_shows_the_measured_joints_while_actions_stay_relative_t
     np.testing.assert_allclose(tokenizer.state, state)
     assert "prompt_state" not in out
 
+    stats = {
+        k: _normalize.NormStats(mean=np.zeros(7), std=np.ones(7), q01=np.full(7, -2.0), q99=np.full(7, 2.0))
+        for k in ("state", "actions", "prompt_state")
+    }
+    back = _transforms.Unnormalize(stats, use_quantiles=True)({"state": np.zeros(7), "actions": np.ones((3, 7))})
+    np.testing.assert_allclose(back["actions"], np.full((3, 7), 2.0), atol=1e-4)
+
 
 def test_per_timestep_stats_map_each_steps_quantiles_to_minus_one_and_one_and_round_trip():
     q01 = np.stack([np.full(7, -0.1 * (k + 1)) for k in range(3)])
