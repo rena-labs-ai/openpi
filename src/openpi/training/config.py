@@ -415,6 +415,10 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # The robot frames' prompt mix and per-camera box dropout (rena_policy.AutolabelPrompt.prompt_mix, box_dropout).
     prompt_mix: Mix | None = None
     box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    # When box prompts' boxes were seen and the pick/place prompt overlap (rena_policy.AutolabelPrompt.box_timing,
+    # overlap_s).
+    box_timing: Literal["requery", "sticky"] = "requery"
+    overlap_s: tuple[float, float] = (0.0, 0.0)
     action_sequence_keys: Sequence[str] = ("action",)
 
     @property
@@ -463,6 +467,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     pick_when_holding=self.pick_when_holding,
                     prompt_mix=self.prompt_mix,
                     box_dropout=self.box_dropout,
+                    box_timing=self.box_timing,
+                    overlap_s=self.overlap_s,
                 ),
                 *([rena_policy.SplitPrevAction()] if command else []),
             ]
@@ -856,13 +862,17 @@ GROUNDING_HOLDOUTS = tuple(
 )
 
 
-def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
+def _rena_grounding(name: str, *, lora: bool = False, sticky: bool = False) -> TrainConfig:
     """pi05_rena_tor_cotrain_argus_identify's recipe for grounding: the robot frames mostly prompted with boxes, some
     cameras' boxes left out as the deployed grounder misses them, and a few frames teaching the backbone to locate
     objects (rena_policy.TASKS); the VL share on boxes with names (Pantheon's and our episodes' dense inventory boxes,
     RoboRefIt, RefCOCO), 30% of them asked as overlays, beside the Pantheon subtask sets and RoboPoint's object
     points. Within the VL share: Pantheon 40% (each set by PANTHEON_WEIGHTS, a quarter its subtask set and three
-    quarters its dense boxes), RoboRefIt and our dense boxes 20% each, RoboPoint objects and RefCOCO 10% each."""
+    quarters its dense boxes), RoboRefIt and our dense boxes 20% each, RoboPoint objects and RefCOCO 10% each.
+
+    sticky: each box prompt's boxes are those seen when its command was issued, as deployment keeps them, and the pick
+    and place prompts overlap from half a second before pick done to a second after it, training actions and stage on
+    both, in place of the stage-only pick prompts while the object is held."""
     pantheon = {}
     for d, w in PANTHEON_WEIGHTS.items():
         multi = d in ARGUS_MULTI_CAMERA
@@ -885,17 +895,20 @@ def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
         vl_weights=tuple(vl.values()),
         lora=lora,
     )
+    data = dataclasses.replace(
+        config.data,
+        prompt_mix=GROUNDING_MIX,
+        box_dropout=GROUNDING_BOX_DROPOUT,
+        tasks=GROUNDING_TASKS,
+        vl_overlay=0.3,
+        pick_when_holding=0.25,
+    )
+    if sticky:
+        data = dataclasses.replace(data, box_timing="sticky", overlap_s=(0.5, 1.0), pick_when_holding=0.0)
     return dataclasses.replace(
         config,
         batch_size=32,
-        data=dataclasses.replace(
-            config.data,
-            prompt_mix=GROUNDING_MIX,
-            box_dropout=GROUNDING_BOX_DROPOUT,
-            tasks=GROUNDING_TASKS,
-            vl_overlay=0.3,
-            pick_when_holding=0.25,
-        ),
+        data=data,
         language_holdouts=(*GROUNDING_HOLDOUTS, *(f"{d}/val" for d in pantheon)),
     )
 
@@ -1235,6 +1248,9 @@ _CONFIGS = [
     # objects named in manipulation scenes; then with the backbone's language model trained through LoRA
     _rena_grounding("pi05_rena_tor_cotrain_grounding"),
     _rena_grounding("pi05_rena_tor_cotrain_grounding_lora", lora=True),
+    # pi05_rena_tor_cotrain_grounding_lora with box prompts' boxes held from their command and the pick and place prompts
+    # overlapping around pick done, as deployment sends them
+    _rena_grounding("pi05_rena_tor_cotrain_grounding_sticky_lora", lora=True, sticky=True),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
