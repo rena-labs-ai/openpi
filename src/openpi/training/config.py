@@ -899,7 +899,7 @@ def _rena_grounding(
     1e-4 z-loss on the target tokens.
 
     measured_prompt: the prompt's state shows the measured joints in place of the last command, its actions still
-    relative to that command, without pnp_15's recordings whose measured joint 1 does not follow its command
+    relative to that command, without the recordings whose measured joint 1 does not follow its command
     (rena_joint1_faults_v4.json)."""
     pantheon = {}
     for d, w in PANTHEON_WEIGHTS.items():
