@@ -290,28 +290,40 @@ as a noun phrase without an article."""
 
 def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str | None, dict]:
     """pointing.ask_frames without thinking, with Gemini's name for what it pointed to in the same answer: its answer
-    per camera as ask_frames gives it, the name or None, and the token usage."""
+    per camera as ask_frames gives it, the name or None, and the token usage. Each camera's answer comes under that
+    camera's name, not ask_frames' image number, which Gemini sometimes counted from 0 and so put every box on the
+    camera before its own."""
     import pointing
     from vlm_point import Gemini
 
-    parts = [p for i, c in enumerate(pointing.CAMS) for p in (f"Image {i + 1}: {pointing.NAMES[c]}", frames[c])]
+    keys = {c: pointing.NAMES[c].replace(" ", "_") for c in pointing.CAMS}
+    view = {
+        "type": "OBJECT",
+        "properties": {
+            "visible": {"type": "BOOLEAN"},
+            "point": {"type": "ARRAY", "items": {"type": "NUMBER"}},
+            "box_2d": {"type": "ARRAY", "items": {"type": "NUMBER"}},
+        },
+        "required": ["visible", "point", "box_2d"],
+    }
     schema = {
         "type": "OBJECT",
-        "properties": {"name": {"type": "STRING"}, "views": pointing.SCHEMA},
-        "required": ["name", "views"],
+        "properties": {"name": {"type": "STRING"}, **{k: view for k in keys.values()}},
+        "required": ["name", *keys.values()],
     }
+    parts = [p for i, c in enumerate(pointing.CAMS) for p in (f"Image {i + 1}: {pointing.NAMES[c]}", frames[c])]
+    by_camera = f"\nGive each image's answer under its camera's name: {', '.join(repr(k) for k in keys.values())}."
     gem = Gemini(pointing.MODEL)
     reply = gem.ask(
         parts,
-        pointing.PROMPT.format(command=command, what=what) + NAME_ASK,
+        pointing.PROMPT.format(command=command, what=what) + by_camera + NAME_ASK,
         schema,
         timeout=300,
         config={"thinkingConfig": {"thinkingBudget": 0}},
     )
-    by_img = {r.get("image"): r for r in reply["views"]}
     answer = {}
-    for i, c in enumerate(pointing.CAMS):  # read as pointing.ask_frames reads them
-        r = by_img.get(i + 1) or {}
+    for c, key in keys.items():
+        r = reply.get(key) or {}
         p, b = r.get("point") or [], r.get("box_2d") or []
         visible = r.get("visible") and len(p) == 2 and len(b) == 4
         answer[c] = (
