@@ -51,7 +51,7 @@ class Roster:
     "+wristboxes" with the target's name left out of the prompt the model gets ("pick object"), and with
     "trackedboxes": true as "<id>+trackedboxes", whose later requests get the wrist box SAM tracks through the robot's
     wrist stream (Roster.tracker), and with "box_names": true as "<id>+box_names", which is "+boxes" with the target
-    called by the name Gemini gives for what it boxed (gemini_name)."""
+    called by the name Gemini gives for what it boxed, in the same answer as its boxes (gemini_locate named)."""
 
     path: str
     # Where each Gemini answer is kept, with the frames it saw.
@@ -203,8 +203,8 @@ def create_roster(
     doc = json.loads(pathlib.Path(roster.path).read_text())
     policies = {}
     locate = None
+    named_locate = None
     tracker = None
-    name = None
 
     def recorded(policy: _policy.Policy, mid: str) -> _base_policy.BasePolicy:
         return _policy.PolicyRecorder(policy, f"{roster.record_dir}/{mid}") if roster.record_dir else policy
@@ -230,26 +230,28 @@ def create_roster(
             ("box_names", False),
         ):
             if m.get(kind):
-                locate = locate or gemini_locate(
-                    pathlib.Path(roster.boxes_dir), min_box_area=SIM_MIN_BOX_AREA if roster.sim else MIN_BOX_AREA
-                )
+                min_box_area = SIM_MIN_BOX_AREA if roster.sim else MIN_BOX_AREA
+                if kind == "box_names":
+                    named_locate = named_locate or gemini_locate(
+                        pathlib.Path(roster.boxes_dir), min_box_area=min_box_area, named=True
+                    )
+                else:
+                    locate = locate or gemini_locate(pathlib.Path(roster.boxes_dir), min_box_area=min_box_area)
                 if kind == "trackedboxes" and tracker is None:
                     if roster.tracker is None:
                         raise ValueError(f"{m['id']} asks for trackedboxes, but the roster has no tracker address")
                     from track_server import TrackerClient
 
                     tracker = TrackerClient(roster.tracker)
-                if kind == "box_names":
-                    name = name or gemini_name()
                 policies[f"{m['id']}+{kind}"] = rena_policy.StaticBoxes(
                     served(f"{m['id']}+{kind}"),
-                    locate,
+                    named_locate if kind == "box_names" else locate,
                     train_config.data.boxes_in,
                     wrist_first=wrist_first,
                     wrist_tracker=tracker if kind == "trackedboxes" else None,
                     sim=roster.sim,
                     nameless=kind == "namelessboxes",
-                    name=name if kind == "box_names" else None,
+                    named=kind == "box_names",
                 )
     return policies, doc["default"]
 
@@ -277,11 +279,56 @@ def grow_box(box: list[float], area: float = MIN_BOX_AREA) -> list[float]:
     return [max(0.0, cx - hw), max(0.0, cy - hh), min(1.0, cx + hw), min(1.0, cy + hh)]
 
 
-def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA):
+# Appended to pointing.PROMPT for a named locate; the words of rena-al's name_targets.py, which named the real eval
+# targets and, through sim_name_assets.py, the sim's name_box ones.
+NAME_ASK = """
+Also give "name": the object you pointed to, named in a few words, specific enough to tell it apart from everything
+else in the scene: its colour, its kind, and a brand or print if one is visible, for example 'silver Sapporo can' or
+'white striped t-shirt'. Never its kind alone, such as 'can': always say at least its colour. Name only that object,
+as a noun phrase without an article."""
+
+
+def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str | None, dict]:
+    """pointing.ask_frames without thinking, with Gemini's name for what it pointed to in the same answer: its answer
+    per camera as ask_frames gives it, the name or None, and the token usage."""
+    import pointing
+    from vlm_point import Gemini
+
+    parts = [p for i, c in enumerate(pointing.CAMS) for p in (f"Image {i + 1}: {pointing.NAMES[c]}", frames[c])]
+    schema = {
+        "type": "OBJECT",
+        "properties": {"name": {"type": "STRING"}, "views": pointing.SCHEMA},
+        "required": ["name", "views"],
+    }
+    gem = Gemini(pointing.MODEL)
+    reply = gem.ask(
+        parts,
+        pointing.PROMPT.format(command=command, what=what) + NAME_ASK,
+        schema,
+        timeout=300,
+        config={"thinkingConfig": {"thinkingBudget": 0}},
+    )
+    by_img = {r.get("image"): r for r in reply["views"]}
+    answer = {}
+    for i, c in enumerate(pointing.CAMS):  # read as pointing.ask_frames reads them
+        r = by_img.get(i + 1) or {}
+        p, b = r.get("point") or [], r.get("box_2d") or []
+        visible = r.get("visible") and len(p) == 2 and len(b) == 4
+        answer[c] = (
+            dict(point=[p[1] / 1000, p[0] / 1000], box=[b[1] / 1000, b[0] / 1000, b[3] / 1000, b[2] / 1000])
+            if visible
+            else None
+        )
+    return answer, (reply.get("name") or "").strip() or None, gem.last_usage
+
+
+def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA, named: bool = False):
     """A StaticBoxes locate: rena-autolabel's deploy question to Gemini (pointing.ask_frames on all three cameras, no
     thinking). Each call is kept in boxes_dir under its own name: the RGB frames Gemini saw (.npz), its whole answer
     before any box is dropped (.json, which names the .npz) and the frames with the boxes drawn (look.sheet, .jpg). A
-    box smaller than min_box_area counts as no box; one smaller than MIN_BOX_AREA is grown to it (grow_box)."""
+    box smaller than min_box_area counts as no box; one smaller than MIN_BOX_AREA is grown to it (grow_box). Named, the
+    same question also asks Gemini to name what it boxed (ask_frames_named), and the locate answers the boxes and the
+    name."""
     import cv2
     import look
     import pointing
@@ -291,7 +338,10 @@ def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA
     def locate(images: dict, command: str, what: str) -> dict:
         t0 = time.monotonic()
         bgr = {cam: cv2.cvtColor(im, cv2.COLOR_RGB2BGR) for cam, im in images.items()}
-        answer, usage = pointing.ask_frames(bgr, command, what, thinking=False)
+        if named:
+            answer, name_given, usage = ask_frames_named(bgr, command, what)
+        else:
+            answer, usage = pointing.ask_frames(bgr, command, what, thinking=False)
         # microseconds: several clients may ask for the same target within a second
         name = f"{datetime.datetime.now().astimezone().strftime('%Y%m%d_%H%M%S_%f')}_{what.removeprefix('the ').replace(' ', '_')}"
         np.savez_compressed(boxes_dir / f"{name}.npz", **images)
@@ -300,6 +350,7 @@ def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA
             "command": command,
             "what": what,
             "answer": answer,
+            **({"name": name_given} if named else {}),
             "min_box_area": min_box_area,
             "frames": f"{name}.npz",
             "usage": usage,
@@ -309,42 +360,10 @@ def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA
         boxes = {cam: a and a["box"] for cam, a in answer.items()}
         if specks := {cam: box for cam, box in boxes.items() if box and box_area(box) < min_box_area}:
             logging.info("Dropped Gemini's speck boxes %s", specks)
-        return {cam: None if cam in specks or not box else grow_box(box) for cam, box in boxes.items()}
+        found = {cam: None if cam in specks or not box else grow_box(box) for cam, box in boxes.items()}
+        return (found, name_given) if named else found
 
     return locate
-
-
-# rena-al's name_targets.py, which named the real eval targets and, through sim_name_assets.py, the sim's name_box ones.
-NAME_PROMPT = (
-    "A robot was told to {command!r}. The red box in each camera view marks the object meant. Name that object in a "
-    "few words, specific enough to tell it apart from everything else in the scene: its colour, its kind, and a brand "
-    "or print if one is visible, for example 'silver Sapporo can' or 'white striped t-shirt'. Name only the boxed "
-    "object, as a noun phrase without an article."
-)
-
-
-def gemini_name():
-    """A StaticBoxes name: Gemini sees each camera that has a box with it drawn in red and names the boxed object."""
-    import cv2
-    from vlm_point import Gemini
-
-    gemini = Gemini()
-    schema = {"type": "OBJECT", "properties": {"name": {"type": "STRING"}}, "required": ["name"]}
-
-    def name(images: dict, boxes: dict, command: str) -> str | None:
-        views = []
-        for cam, box in boxes.items():
-            h, w = images[cam].shape[:2]
-            bgr = np.ascontiguousarray(images[cam][..., ::-1])
-            cv2.rectangle(bgr, (int(box[0] * w), int(box[1] * h)), (int(box[2] * w), int(box[3] * h)), (0, 0, 255), 3)
-            views.append(bgr)
-        try:
-            return gemini.ask(views, NAME_PROMPT.format(command=command), schema)["name"].strip() or None
-        except Exception:
-            logging.exception("Gemini gave no name; the prompt keeps the operator's")
-            return None
-
-    return name
 
 
 def main(args: Args) -> None:
