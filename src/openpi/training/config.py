@@ -72,6 +72,9 @@ class DataConfig:
     repo_id: str | None = None
     # List of episode indices to include. If None, all episodes are used.
     episodes: Sequence[int] | None = None
+    # A JSON file beside this module of {task: {"weight", "episodes"}} the training frames are drawn by, task first
+    # (data_loader.TaskBalancedDataset); None draws them evenly.
+    task_weights: str | None = None
     # Local root directory for the dataset. If set, loads from disk instead of HF Hub.
     root: str | None = None
     # Directory within the assets directory containing the data assets.
@@ -419,6 +422,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # overlap_s).
     box_timing: Literal["requery", "sticky"] = "requery"
     overlap_s: tuple[float, float] = (0.0, 0.0)
+    # DataConfig.task_weights.
+    task_weights: str | None = None
     action_sequence_keys: Sequence[str] = ("action",)
 
     @property
@@ -503,6 +508,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             model_transforms=ModelTransformFactory()(model_config),
             action_sequence_keys=self.action_sequence_keys,
             episodes=None if episodes is None else sorted(episodes),
+            task_weights=self.task_weights,
             action_lookback=1 if command else 0,
             vl_datasets=self.vl_datasets,
             vl_share=self.vl_share,
@@ -668,6 +674,9 @@ class TrainConfig:
     stage_loss_weight: float = 0.0
     # Weight of the backbone's cross-entropy on target tokens against the flow loss (Pi0Config.language_targets).
     target_loss_weight: float = 1.0
+    # Weight of the z-loss on the target tokens' log-partition (mean log Z squared), apart from target_loss_weight;
+    # FineART (arXiv 2609.36416, A.3) keeps PaliGemma's 257K-token head's log Z from drifting with 1e-4.
+    text_z_loss_weight: float = 0.0
 
     # Specifies which weights should be frozen.
     freeze_filter: tyro.conf.Suppress[Filter] = dataclasses.field(default_factory=nnx.Nothing)
@@ -862,7 +871,7 @@ GROUNDING_HOLDOUTS = tuple(
 )
 
 
-def _rena_grounding(name: str, *, lora: bool = False, sticky: bool = False) -> TrainConfig:
+def _rena_grounding(name: str, *, lora: bool = False, sticky: bool = False, balance: bool = False) -> TrainConfig:
     """pi05_rena_tor_cotrain_argus_identify's recipe for grounding: the robot frames mostly prompted with boxes, some
     cameras' boxes left out as the deployed grounder misses them, and a few frames teaching the backbone to locate
     objects (rena_policy.TASKS); the VL share on boxes with names (Pantheon's and our episodes' dense inventory boxes,
@@ -872,7 +881,11 @@ def _rena_grounding(name: str, *, lora: bool = False, sticky: bool = False) -> T
 
     sticky: each box prompt's boxes are those seen when its command was issued, as deployment keeps them, and the pick
     and place prompts overlap from half a second before pick done to a second after it, training actions and stage on
-    both, in place of the stage-only pick prompts while the object is held."""
+    both, in place of the stage-only pick prompts while the object is held.
+
+    balance: the robot frames drawn task by task (rena_task_weights_v4.json: object and container tasks at frames^0.5,
+    each object scaled by how much effort its grasps take in our recordings, upright and lying cans apart), and a
+    1e-4 z-loss on the target tokens."""
     pantheon = {}
     for d, w in PANTHEON_WEIGHTS.items():
         multi = d in ARGUS_MULTI_CAMERA
@@ -905,9 +918,12 @@ def _rena_grounding(name: str, *, lora: bool = False, sticky: bool = False) -> T
     )
     if sticky:
         data = dataclasses.replace(data, box_timing="sticky", overlap_s=(0.5, 1.0), pick_when_holding=0.0)
+    if balance:
+        data = dataclasses.replace(data, task_weights="rena_task_weights_v4.json")
     return dataclasses.replace(
         config,
         batch_size=32,
+        text_z_loss_weight=1e-4 if balance else 0.0,
         data=data,
         language_holdouts=(*GROUNDING_HOLDOUTS, *(f"{d}/val" for d in pantheon)),
     )
@@ -1251,6 +1267,8 @@ _CONFIGS = [
     # pi05_rena_tor_cotrain_grounding_lora with box prompts' boxes held from their command and the pick and place prompts
     # overlapping around pick done, as deployment sends them
     _rena_grounding("pi05_rena_tor_cotrain_grounding_sticky_lora", lora=True, sticky=True),
+    # pi05_rena_tor_cotrain_grounding_sticky_lora with the robot frames drawn task by task and a z-loss on the targets
+    _rena_grounding("pi05_rena_tor_cotrain_grounding_sticky_balance_lora", lora=True, sticky=True, balance=True),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",

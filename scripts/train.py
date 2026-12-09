@@ -153,9 +153,9 @@ def train_step(
     ):
         acts = observation.action_loss_mask
         if isinstance(config.model, _pi0_config.Pi0Config) and config.model.language_targets:
-            chunked_loss, nll, stage_logits = model.compute_target_loss(rng, observation, actions, train=True)
+            chunked_loss, nll, log_z, stage_logits = model.compute_target_loss(rng, observation, actions, train=True)
             target_ce = _pi0.target_ce(nll, observation.target_mask)
-            aux = {"target_ce": target_ce}
+            aux = {"target_ce": target_ce, "target_log_z": _pi0.target_ce(log_z, observation.target_mask)}
             if acts is not None:  # the flow over the samples with actions to learn
                 chunked_loss = chunked_loss * acts[:, None] * (acts.shape[0] / jnp.maximum(jnp.sum(acts), 1))
                 aux |= {
@@ -164,6 +164,8 @@ def train_step(
                 }
             flow = jnp.mean(chunked_loss)
             loss = flow + config.target_loss_weight * target_ce
+            if config.text_z_loss_weight:
+                loss += config.text_z_loss_weight * _pi0.target_ce(jnp.square(log_z), observation.target_mask)
         elif config.stage_loss_weight:
             chunked_loss, stage_logits = model.compute_loss_and_stage(rng, observation, actions, train=True)
             loss = flow = jnp.mean(chunked_loss)
@@ -252,7 +254,7 @@ def holdout_step(
     target_ce = None
     if isinstance(config.model, _pi0_config.Pi0Config) and config.model.language_targets:
         language = _model.Observation.from_dict(language_batch)
-        _, nll, _ = model.compute_target_loss(loss_rng, language, language_batch["actions"], train=False)
+        _, nll, _, _ = model.compute_target_loss(loss_rng, language, language_batch["actions"], train=False)
         target_ce = _pi0.target_ce(nll, language.target_mask)
     return flow, target_ce, model.sample_actions(sample_rng, observation, num_steps=10)
 
@@ -261,14 +263,14 @@ def detect_step(state: training_utils.TrainState, batch: dict, rng: at.KeyArrayL
     """A detect batch's target cross-entropy and greedily decoded boxes [b, 4] in <loc> bins."""
     model = saved_model(state)
     observation = _model.Observation.from_dict(batch)
-    _, nll, _ = model.compute_target_loss(rng, observation, batch["actions"], train=False)
+    _, nll, _, _ = model.compute_target_loss(rng, observation, batch["actions"], train=False)
     return _pi0.target_ce(nll, observation.target_mask), model.decode_locs(observation)
 
 
 def language_step(state: training_utils.TrainState, batch: dict, rng: at.KeyArrayLike) -> at.Array:
     """A vision-language batch's target cross-entropy."""
     observation = _model.Observation.from_dict(batch)
-    _, nll, _ = saved_model(state).compute_target_loss(rng, observation, batch["actions"], train=False)
+    _, nll, _, _ = saved_model(state).compute_target_loss(rng, observation, batch["actions"], train=False)
     return _pi0.target_ce(nll, observation.target_mask)
 
 

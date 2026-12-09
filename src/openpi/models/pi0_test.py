@@ -189,10 +189,10 @@ def ki():
 def test_ki_flow_loss_ignores_the_targets_and_trains_only_the_expert(ki):
     config, model, obs = ki
     act = jnp.asarray(np.random.default_rng(1).normal(size=(2, config.action_horizon, config.action_dim)), jnp.float32)
-    flow, nll, stage_logits = model.compute_target_loss(jax.random.key(1), obs, act)
+    flow, nll, _, stage_logits = model.compute_target_loss(jax.random.key(1), obs, act)
     ce = target_ce(nll, obs.target_mask)
     other = dataclasses.replace(obs, target_tokens=obs.target_tokens + 7)
-    other_flow, other_nll, _ = model.compute_target_loss(jax.random.key(1), other, act)
+    other_flow, other_nll, _, _ = model.compute_target_loss(jax.random.key(1), other, act)
     other_ce = target_ce(other_nll, other.target_mask)
     assert flow.shape == (2, config.action_horizon)
     assert stage_logits.shape == (2, config.num_stage_classes)

@@ -346,8 +346,8 @@ class Pi0(_model.BaseModel):
         [images | prompt | targets] and one action expert pass over the images' and prompt's keys and values, through a
         stop_gradient when the model insulates (knowledge insulation).
 
-        Returns the flow loss [b, ah], each target token's cross-entropy [b, t] (target_ce averages it), and the stage
-        head's logits."""
+        Returns the flow loss [b, ah], each target token's cross-entropy [b, t] (target_ce averages it), each target
+        token's log-partition [b, t] (the z-loss's), and the stage head's logits."""
         observation, x_t, u_t, time = self._flow_inputs(rng, observation, actions, train=train)
         prefix_tokens, prefix_mask, prefix_ar_mask, n_img_tokens = self.embed_prefix(observation)
         suffix_tokens, suffix_mask, suffix_ar_mask, adarms_cond = self.embed_suffix(observation, x_t, time)
@@ -363,7 +363,8 @@ class Pi0(_model.BaseModel):
         last_prompt = n_img_tokens + jnp.sum(observation.tokenized_prompt_mask, axis=1) - 1
         logits = self.PaliGemma.llm(target_predictors(out, last_prompt, n_prefix), method="deembed")
         picked = jnp.take_along_axis(logits, observation.target_tokens[..., None], axis=-1)[..., 0]
-        nll = jax.nn.logsumexp(logits, axis=-1) - picked
+        log_z = jax.nn.logsumexp(logits, axis=-1)
+        nll = log_z - picked
 
         prefix_kv = jax.tree.map(lambda x: x[:, :, :n_prefix], kv_cache)
         if self.insulate:
@@ -384,7 +385,7 @@ class Pi0(_model.BaseModel):
         )
         v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
         flow = jnp.mean(jnp.square(v_t - u_t), axis=-1)
-        return flow, nll, self._stage_logits_from_prefix(out[:, :n_prefix], prefix_mask, n_img_tokens)
+        return flow, nll, log_z, self._stage_logits_from_prefix(out[:, :n_prefix], prefix_mask, n_img_tokens)
 
     def _sample_actions_impl(
         self,
