@@ -10,7 +10,6 @@ import pathlib
 from typing import Literal
 
 import jax
-import jax.numpy as jnp
 import numpy as np
 import tyro
 
@@ -37,11 +36,13 @@ def main(
     holdout = _holdout.load(config, norm_stats, batch_size=batch_size, max_frames=max_frames, seed=seed, split=split)
     if holdout is None:
         raise SystemExit(f"{split} has fewer frames than one batch of {batch_size}")
-    model = config.model.load(_model.restore_params(checkpoint / "params", dtype=jnp.bfloat16))
+    # the weights at the precision the checkpoint holds and each batch's noise drawn as train.py's holdout_step draws it,
+    # so a checkpoint scores as training logged it
+    model = config.model.load(_model.restore_params(checkpoint / "params"))
     sample_actions = nnx_utils.module_jit(model.sample_actions)
     rngs = jax.random.split(jax.random.key(seed), len(holdout.batches))
     predicted = [
-        np.asarray(sample_actions(r, _model.Observation.from_dict(b), num_steps=num_steps))
+        np.asarray(sample_actions(jax.random.split(r)[1], _model.Observation.from_dict(b), num_steps=num_steps))
         for r, b in zip(rngs, holdout.batches, strict=True)
     ]
     res = {
