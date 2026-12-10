@@ -1295,8 +1295,8 @@ _CONFIGS = [
         balance=True,
         measured_prompt=True,
     ),
-    # pi05_rena_tor_cotrain_grounding_sticky_lora with the measured joints in the prompt's state
-    _rena_grounding("pi05_rena_tor_cotrain_grounding_sticky_measured_lora", lora=True, sticky=True, measured_prompt=True),
+    # pi05_rena_tor_cotrain_grounding_lora with the measured joints in the prompt's state
+    _rena_grounding("pi05_rena_tor_cotrain_grounding_measured_lora", lora=True, measured_prompt=True),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
