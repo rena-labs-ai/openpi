@@ -403,7 +403,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # The joints the prompt's state shows with anchor "command": that command, or the measured joints
     # (rena_policy.AnchorOnCommand.measured_prompt).
     prompt_state: Literal["command", "measured"] = "command"
-    # A JSON list beside this module of episodes left out of the split, as recordings whose measured joints are wrong.
+    # A JSON list beside this module of episodes left out of the train split, as recordings whose measured joints are
+    # wrong. The holdouts keep them, so every config scores the same frames.
     exclude_episodes: str | None = None
     # Action norm stats over all steps of a chunk, or one per step, as scripts/compute_rena_norm_stats.py writes them.
     action_norm: Literal["global", "per_timestep"] = "global"
@@ -445,7 +446,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         # A serving host builds this config without the dataset; training without the labels fails at its first prompt.
         split = rena_split(labels, self.site_holdout) if labels.exists() else None
         episodes = None if split is None or self.split == "all" else split[self.split]
-        if episodes is not None and self.exclude_episodes is not None:
+        if episodes is not None and self.exclude_episodes is not None and self.split == "train":
             episodes = episodes - set(json.loads((pathlib.Path(__file__).parent / self.exclude_episodes).read_text()))
         if split is not None and self.drop_stepped and self.split == "train":
             kept = split["train"] | split["holdout"] if episodes is None else episodes
@@ -899,7 +900,7 @@ def _rena_grounding(
     1e-4 z-loss on the target tokens.
 
     measured_prompt: the prompt's state shows the measured joints in place of the last command, its actions still
-    relative to that command, without the recordings whose measured joint 1 does not follow its command
+    relative to that command, trained without the recordings whose measured joint 1 does not follow its command
     (rena_joint1_faults_v4.json)."""
     pantheon = {}
     for d, w in PANTHEON_WEIGHTS.items():
@@ -1294,6 +1295,8 @@ _CONFIGS = [
         balance=True,
         measured_prompt=True,
     ),
+    # pi05_rena_tor_cotrain_grounding_sticky_lora with the measured joints in the prompt's state
+    _rena_grounding("pi05_rena_tor_cotrain_grounding_sticky_measured_lora", lora=True, sticky=True, measured_prompt=True),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
