@@ -1248,9 +1248,10 @@ _CONFIGS = [
     # objects named in manipulation scenes; then with the backbone's language model trained through LoRA
     _rena_grounding("pi05_rena_tor_cotrain_grounding"),
     _rena_grounding("pi05_rena_tor_cotrain_grounding_lora", lora=True),
-    # pi05_rena_tor_cotrain_grounding_lora with box prompts' boxes held from their command and the pick and place prompts
-    # overlapping around pick done, as deployment sends them
+    # pi05_rena_tor_cotrain_grounding_lora and pi05_rena_tor_cotrain_grounding with box prompts' boxes held from their
+    # command and the pick and place prompts overlapping around pick done, as deployment sends them
     _rena_grounding("pi05_rena_tor_cotrain_grounding_sticky_lora", lora=True, sticky=True),
+    _rena_grounding("pi05_rena_tor_cotrain_grounding_sticky", sticky=True),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
