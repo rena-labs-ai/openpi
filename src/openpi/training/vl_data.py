@@ -61,8 +61,8 @@ def overlay(
     for the slot of a sample of one image) asked the other way round, as the robot frames' overlay task is: a jittered
     copy of the box outlined on its image (on one or two of a sample's several), OVERLAY_PROMPT, and as the target the
     clean box then the name, "<loc..>x4 <name>", or for several images each one's box as the sample's views name them
-    ({camera name: slot}) then the name, "Scene: <loc..>x4 Left wrist: <loc..>x4; <name>"; None for any other
-    sample."""
+    ({camera name: slot}, written in rena_policy.VIEW_ORDER) then the name, "Scene: <loc..>x4 Left wrist: <loc..>x4;
+    <name>"; None for any other sample."""
     from autolabel_prompts import Mix
     from autolabel_prompts import loc_box
 
@@ -103,7 +103,11 @@ class VLDataset(torch.utils.data.Dataset):
         if self._overlay and rng.random() < self._overlay and (turned := overlay(sample, images, rng)) is not None:
             images, prompt, target = turned
             return {"image": images, "prompt": prompt, "annotation": target}
-        return {"image": images, "prompt": sample["prompt"], "annotation": sample["target"]}
+        target = rena_policy.arms_in_order(sample["target"])
+        if "views" in sample:
+            sizes = {slot: (image.shape[1], image.shape[0]) for slot, image in images.items()}
+            target = rena_policy.views(sample["boxes"], sizes, sample["views"].items())
+        return {"image": images, "prompt": sample["prompt"], "annotation": target}
 
 
 @dataclasses.dataclass(frozen=True)

@@ -41,7 +41,7 @@ import tyro
 from openpi.policies import rena_policy
 
 # The Pantheon cameras by slot, as a multi-view target names them.
-VIEWS = {"Scene": "base_0_rgb", "Left wrist": "left_wrist_0_rgb", "Right wrist": "right_wrist_0_rgb"}
+VIEWS = {"Scene": "base_0_rgb", "Right wrist": "right_wrist_0_rgb", "Left wrist": "left_wrist_0_rgb"}
 # The grounding tasks' held-out sets: rena_<name>_toronto and rena_<name>_holdout.
 TASK_SETS = {"swap": "swap", "overlay": "overlay", "detect": "mvdetect"}
 
@@ -109,7 +109,7 @@ def single_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list[di
 
 def multiview_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list[dict]:
     """One sample per moment of an episode: every camera in its slot but those whose box of the name the others do not
-    agree with, "detect <name>", and its box on each agreeing camera in VIEWS order."""
+    agree with, "detect <name>", and its box on each agreeing camera in rena_policy.VIEW_ORDER."""
     key, videos, rows, out, max_side = args
     slots = camera_slots(list(videos))
     times = sorted({r["t"] for r in rows})

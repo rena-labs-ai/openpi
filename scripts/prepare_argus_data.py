@@ -26,6 +26,8 @@ import av
 import tqdm
 import tyro
 
+from openpi.policies import rena_policy
+
 # Argus describes these rigs' actors as grippers; human ego video as hands.
 HANDS = {"ego_head"}
 # A recording's scene camera (head camera on human ego video), before its wrist or gripper cameras.
@@ -44,13 +46,13 @@ def phrase(event: dict) -> str:
 
 
 def target_at(events: list[dict], t: float, actor: str) -> str:
-    """What each arm is doing at t s ("both" alone when one event moves both), with idle events that touch nothing left
-    out; empty when nothing is."""
+    """What each arm is doing at t s, in rena_policy.ARM_ORDER ("both" alone when one event moves both), with idle
+    events that touch nothing left out; empty when nothing is."""
     by_arm = {}
     for ev in events:
         if ev["t_s"] <= t < ev["end_s"] and not (ev.get("contribution") == "idle" and not ev.get("object")):
             by_arm.setdefault(ev["arm"], ev)
-    arms = ["both"] if "both" in by_arm else [a for a in ("left", "right") if a in by_arm]
+    arms = ["both"] if "both" in by_arm else [a for a in rena_policy.ARM_ORDER if a in by_arm]
     names = {"both": f"both {actor}s", "left": f"left {actor}", "right": f"right {actor}"}
     return "; ".join(f"{names[a]} {phrase(by_arm[a])}" for a in arms)
 

@@ -50,15 +50,33 @@ def _parse_image(image) -> np.ndarray:
 OVERLAY_PROMPT = "detect the outlined object"
 
 
+# Every camera name a multi-view target writes, in the order it writes them, on every robot: fixed cameras before
+# wrist cameras, right before left. Rena names Right, Left, Wrist; the Pantheon sets Scene, Right wrist, Left wrist.
+VIEW_ORDER = ("Scene", "Right", "Left", "Wrist", "Right wrist", "Left wrist")
+# The order a target describes a robot's two arms (or a person's two hands) in: right before left, as VIEW_ORDER.
+ARM_ORDER = ("right", "left")
+
+
+def arms_in_order(target: str) -> str:
+    """A target that describes each arm ("left gripper reach: mug; right gripper grasp: cup") with its arms in
+    ARM_ORDER; any other target as it is."""
+    parts = target.split("; ")
+    arm = lambda part: part.split(" ", 1)[0]  # noqa: E731
+    if len(parts) != 2 or sorted(map(arm, parts)) != sorted(ARM_ORDER):
+        return target
+    return "; ".join(sorted(parts, key=lambda part: ARM_ORDER.index(arm(part))))
+
+
 def views(boxes: dict[str, list[float]], sizes: dict, cameras=None) -> str:
     """Each camera's box (x0, y0, x1, y1 as fractions of its (width, height) image in sizes) as "<name>: <loc..>x4",
-    in the order of cameras, (name, key) pairs (autolabel_prompts.CAMS: "Right: <loc..>x4 Left: ... Wrist: ..."), for
-    each that has a box."""
+    for each of cameras, (name, key) pairs (rena's autolabel_prompts.CAMS by default), that has a box, in VIEW_ORDER:
+    "Right: <loc..>x4 Left: ... Wrist: ...", "Scene: <loc..>x4 Right wrist: ... Left wrist: ..."."""
     from autolabel_prompts import CAMS
     from autolabel_prompts import Mix
     from autolabel_prompts import loc_box
 
-    return " ".join(f"{name}: {loc_box(boxes[k], sizes[k], Mix.input_px)}" for name, k in cameras or CAMS if k in boxes)
+    ordered = sorted(cameras or CAMS, key=lambda camera: VIEW_ORDER.index(camera[0]))
+    return " ".join(f"{name}: {loc_box(boxes[k], sizes[k], Mix.input_px)}" for name, k in ordered if k in boxes)
 
 
 def jitter(box: list[float], rng: np.random.Generator, amount: float = 0.1) -> list[float]:

@@ -364,3 +364,28 @@ def test_a_prompt_mix_sets_the_share_of_each_prompt_kind(tmp_path):
     )
     prompts = {prompter({"episode_index": 3, "frame_index": 10, "prompt": "task"})["prompt"] for _ in range(50)}
     assert prompts == {"pick plush toy and place in box", "pick white plush lamb toy and place in cardboard box"}
+
+
+def test_views_writes_every_robots_cameras_in_one_order_whatever_order_it_is_given():
+    pytest.importorskip("autolabel_prompts")
+    from autolabel_prompts import CAMS
+    from autolabel_prompts import loc_box
+
+    size = dict.fromkeys(("a", "b", "c"), (640, 480))
+    box = {k: [0.0, 0.0, 0.5, 0.5] for k in size}
+    loc = loc_box([0.0, 0.0, 0.5, 0.5], (640, 480), 224)
+    given = [("Left wrist", "c"), ("Right wrist", "b"), ("Scene", "a")]
+    assert rena_policy.views(box, size, given) == f"Scene: {loc} Right wrist: {loc} Left wrist: {loc}"
+    rena = [("Wrist", "c"), ("Left", "b"), ("Right", "a")]
+    assert rena_policy.views(box, size, rena) == f"Right: {loc} Left: {loc} Wrist: {loc}"
+    assert [name for name, _ in CAMS] == [n for n in rena_policy.VIEW_ORDER if n in dict(CAMS)]
+
+
+def test_a_stored_two_arm_target_is_read_back_right_arm_first_and_any_other_as_it_is():
+    two = "left gripper reach: mug; right gripper grasp: cup"
+    assert rena_policy.arms_in_order(two) == "right gripper grasp: cup; left gripper reach: mug"
+    assert rena_policy.arms_in_order("right gripper grasp: cup; left gripper reach: mug") == (
+        "right gripper grasp: cup; left gripper reach: mug"
+    )
+    for other in ["left hand reach: mug", "both grippers lift: box", "<loc0001><loc0002><loc0003><loc0004> cup"]:
+        assert rena_policy.arms_in_order(other) == other

@@ -31,6 +31,11 @@ def test_the_target_names_each_moving_hand_and_leaves_out_idle_ones():
     assert argus.target_at(events, 5.0, "hand") == ""
 
 
+def test_a_target_of_two_moving_arms_describes_the_right_one_first():
+    events = [event(0, 2, "left", "Reach", "mug", "table edge"), event(0, 2, "right", "Grasp", "cup")]
+    assert argus.target_at(events, 1.0, "gripper") == "right gripper grasp: cup; left gripper reach: mug, table edge"
+
+
 def test_human_video_prompts_are_its_instructions_and_robot_prompts_add_the_episode_prompt():
     ego = {
         "_rig": "ego_head",

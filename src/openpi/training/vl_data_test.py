@@ -146,6 +146,25 @@ def test_an_overlay_of_several_cameras_outlines_one_or_two_and_targets_every_box
     assert set(outlined) == {1, 2}
 
 
+def test_a_multi_view_sample_targets_its_boxes_in_view_order_whatever_order_it_was_saved_in(tmp_path):
+    from autolabel_prompts import loc_box
+
+    (tmp_path / "images").mkdir()
+    for slot in ("left_wrist_0_rgb", "right_wrist_0_rgb"):
+        Image.fromarray(np.zeros((480, 640, 3), np.uint8)).save(tmp_path / "images" / f"{slot}.jpg")
+    sample = {
+        "images": {slot: f"images/{slot}.jpg" for slot in ("left_wrist_0_rgb", "right_wrist_0_rgb")},
+        "prompt": "detect cup",
+        "target": "Left wrist: <loc0000><loc0000><loc0000><loc0000> Right wrist: <loc0000><loc0000><loc0000><loc0000>",
+        "name": "cup",
+        "boxes": {"left_wrist_0_rgb": [0.0, 0.0, 0.5, 0.5], "right_wrist_0_rgb": [0.5, 0.5, 1.0, 1.0]},
+        "views": {"Scene": "base_0_rgb", "Left wrist": "left_wrist_0_rgb", "Right wrist": "right_wrist_0_rgb"},
+    }
+    (tmp_path / "samples.jsonl").write_text(json.dumps(sample) + "\n")
+    left, right = (loc_box(sample["boxes"][f"{side}_wrist_0_rgb"], (640, 480), 224) for side in ("left", "right"))
+    assert vl_data.VLDataset(tmp_path)[0]["annotation"] == f"Right wrist: {right} Left wrist: {left}"
+
+
 def test_a_set_asks_its_named_and_boxed_samples_as_overlays_at_its_overlay_share(tmp_path):
     (tmp_path / "images").mkdir()
     Image.fromarray(np.full((480, 640, 3), 100, np.uint8)).save(tmp_path / "images" / "a.jpg")
