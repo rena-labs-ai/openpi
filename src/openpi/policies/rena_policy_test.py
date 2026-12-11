@@ -1,3 +1,4 @@
+import collections
 import json
 
 import numpy as np
@@ -222,6 +223,14 @@ def _inventory(labels):
     labels.with_name("inventory.jsonl").write_text(json.dumps({"episode_index": 3, "moments": moments}) + "\n")
 
 
+def _weigh(labels, weights):
+    """The inventory beside the labels with each named moment's category weight; the others weigh 1."""
+    path = labels.with_name("inventory.jsonl")
+    line = json.loads(path.read_text())
+    line["moments"] = [m | {"weight": weights.get(m["name"], 1.0)} for m in line["moments"]]
+    path.write_text(json.dumps(line) + "\n")
+
+
 def _tasked(labels, tasks, frames, seed=0):
     prompter = rena_policy.AutolabelPrompt(
         str(labels), boxes_in="image", annotate=True, state_in_prompt=True, state_dropout=0.0, seed=seed, tasks=tasks
@@ -263,6 +272,17 @@ def test_detect_asks_for_an_object_near_an_inventory_moment_and_targets_its_box_
         assert not out[25].get("language_only")
         asked.add(out[3]["prompt"])
     assert asked == {"detect red ball", "detect cardboard box", "detect lamb toy"}
+
+
+def test_detect_asks_for_a_moment_in_proportion_to_its_weight(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    _inventory(labels)
+    _weigh(labels, {"red ball": 3.0})
+    asked = collections.Counter(_tasked(labels, {"detect": 1.0}, (3,), seed)[3]["prompt"] for seed in range(600))
+    # the ball weighs 3 of the frame's 5
+    assert asked.keys() == {"detect red ball", "detect cardboard box", "detect lamb toy"}
+    assert abs(asked["detect red ball"] / 600 - 0.6) < 0.07
 
 
 def test_overlay_outlines_the_skill_target_or_a_nearby_moment_and_targets_every_camera_then_the_name(tmp_path):

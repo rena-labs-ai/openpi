@@ -364,12 +364,20 @@ class AutolabelPrompt(transforms.DataTransformFn):
 
 # Frames either side of an inventory moment (0.5 fps) whose boxes still stand for where its object is.
 NEAR_MOMENT = 6
+# The most a frame's inventory moments' mean weight (scripts/prepare_rena_inventory.py) scales its detect share by.
+FRAME_WEIGHT_CAP = 4.0
 # A swap target is asked for only this early in the pick, before the gripper closes in on the pick object.
 SWAP_BEFORE = 0.4
 
 
 def _near(moments: list[dict], frame: int) -> list[dict]:
     return [m for m in moments if abs(m["frame"] - frame) <= NEAR_MOMENT]
+
+
+def _weighted(moments: list[dict], rng: np.random.Generator) -> dict:
+    """One of the moments, drawn in proportion to its category weight; evenly in an inventory without weights."""
+    weights = np.array([m.get("weight", 1.0) for m in moments])
+    return moments[rng.choice(len(moments), p=weights / weights.sum())]
 
 
 def _iou(a: list[float], b: list[float]) -> float:
@@ -383,8 +391,8 @@ def overlay_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Gene
     """An object outlined on one or two cameras that see it, OVERLAY_PROMPT, and as the target every camera's view of
     it (views), then its name: "Right: <loc..>x4 Left: none Wrist: <loc..>x4; white plush lamb toy". The object is the
     skill's target (its deploy copy outlined as often as box prompts show it, named by argus or the instruction as
-    often as annotations are) or, half the time where there is one, an inventory moment near the frame (its box
-    jittered as often); {} where neither is seen."""
+    often as annotations are) or, half the time where there is one, an inventory moment near the frame, drawn by weight
+    (its box jittered as often); {} where neither is seen."""
     from autolabel_prompts import class_names
     from autolabel_prompts import skill_at
 
@@ -393,7 +401,7 @@ def overlay_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Gene
     near = _near(moments, frame)
     absent = ()
     if near and (not clean or rng.random() < 0.5):
-        moment = near[rng.integers(len(near))]
+        moment = _weighted(near, rng)
         clean, name, absent = moment["boxes"], moment["name"], moment.get("absent", ())
         shown = {c: jitter(b, rng) for c, b in clean.items()} if rng.random() < mix.deploy else clean
     elif clean:
@@ -413,10 +421,10 @@ def overlay_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Gene
 
 
 def swap_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generator, mix: "Mix") -> dict:
-    """Early in the pick, near an inventory moment, the pick skill's prompt for another graspable object there, and
-    every camera's view of it (views) as the target, as a robot asked for the other object would have to find it; {}
-    elsewhere, and where the other object's box overlaps the pick target's on a camera (IoU over a half: the same object
-    named otherwise)."""
+    """Early in the pick, near an inventory moment, the pick skill's prompt for another graspable object there, drawn
+    by weight, and every camera's view of it (views) as the target, as a robot asked for the other object would have to
+    find it; {} elsewhere, and where the other object's box overlaps the pick target's on a camera (IoU over a half: the
+    same object named otherwise)."""
     from autolabel_prompts import skill_text
 
     pick = next((sk for sk in rec["skills"] if sk["name"] == "pick"), None)
@@ -432,7 +440,7 @@ def swap_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generat
     ]
     if not others:
         return {}
-    other = others[rng.integers(len(others))]
+    other = _weighted(others, rng)
     return {
         "prompt": skill_text({"name": "pick", "object": other["name"]}),
         "target_boxes": {},
@@ -441,12 +449,12 @@ def swap_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generat
 
 
 def detect_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generator, mix: "Mix") -> dict:
-    """Near an inventory moment, "detect <name>" for one of its objects and every camera's view of it (views) as the
-    target; {} elsewhere."""
+    """Near an inventory moment, "detect <name>" for one of its objects, drawn by weight, and every camera's view of it
+    (views) as the target; {} elsewhere."""
     near = _near(moments, frame)
     if not near:
         return {}
-    moment = near[rng.integers(len(near))]
+    moment = _weighted(near, rng)
     return {
         "prompt": f"detect {moment['name']}",
         "target_boxes": {},
