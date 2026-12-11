@@ -179,13 +179,13 @@ open-mode = "append"  # a requeued job adds to its log instead of writing over i
 # ]  # cn-g028: both runs failed there within two minutes of a requeue (2026-11-17)
 
 # Back in the race (2026-12-02); its nodes hold 8 H100s and 2 TB, so two GPUs get 250G as on fir and rorqual.
-[tool.cluv.clusters.nibi]
-env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
-sbatch_args = [
-    { account = "def-kdarvish", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
-    { account = "rrg-bengioy-ad", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
-    { account = "def-gberseth", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
-]
+# [tool.cluv.clusters.nibi]
+# env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
+# sbatch_args = [
+#     { account = "def-kdarvish", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
+#     { account = "rrg-bengioy-ad", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
+#     { account = "def-gberseth", gpus-per-node = "h100:2", cpus-per-task = 32, mem = "250G" },
+# ]
 
 [tool.cluv.clusters.fir]
 env = { UV_OFFLINE = "0", WANDB_MODE = "online" }
