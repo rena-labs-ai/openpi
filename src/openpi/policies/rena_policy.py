@@ -376,13 +376,29 @@ class AutolabelPrompt(transforms.DataTransformFn):
 
 # Frames either side of an inventory moment (0.5 fps) whose boxes still stand for where its object is.
 NEAR_MOMENT = 6
+# The wrist camera moves with the arm: its box, or its absent label, stands only this close to the moment. On the pick
+# tracks a wrist box 6 frames on has IoU under 0.5 with the one there 12% of the time, 3 frames on 5%.
+WRIST_NEAR = 3
+WRIST = "image_1"
 # The most a frame's inventory moments' mean weight (scripts/prepare_rena_inventory.py) scales its swap and detect
 # shares by.
 FRAME_WEIGHT_CAP = 4.0
 
 
 def _near(moments: list[dict], frame: int) -> list[dict]:
-    return [m for m in moments if abs(m["frame"] - frame) <= NEAR_MOMENT]
+    """The moments near the frame, those further than WRIST_NEAR without their wrist box and absent label (left out of
+    the loss), and none left without a box."""
+    near = []
+    for m in moments:
+        if abs(m["frame"] - frame) > NEAR_MOMENT:
+            continue
+        kept = m
+        if abs(m["frame"] - frame) > WRIST_NEAR:
+            boxes = {c: b for c, b in m["boxes"].items() if c != WRIST}
+            kept = m | {"boxes": boxes, "absent": [c for c in m.get("absent", ()) if c != WRIST]}
+        if kept["boxes"]:
+            near.append(kept)
+    return near
 
 
 def _weighted(moments: list[dict], rng: np.random.Generator) -> dict:

@@ -294,6 +294,29 @@ def test_detect_asks_for_an_object_near_an_inventory_moment_and_targets_its_box_
     assert asked == {"detect red ball", "detect cardboard box", "detect lamb toy"}
 
 
+def test_a_moment_further_than_wrist_near_leaves_its_wrist_label_out_of_the_loss_and_drops_a_wrist_only_box(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    _inventory(labels)
+    asked = set()
+    for seed in range(30):
+        out = _tasked(labels, {"detect": 1.0}, (6,), seed)[6]
+        asked.add(out["prompt"])
+        if out["prompt"] == "detect red ball":
+            assert out["annotation"] == f"{BALL_RIGHT} {BALL_LEFT} Wrist:⟦ none⟧"
+        if out["prompt"] == "detect cardboard box":
+            assert out["annotation"] == "Right: <loc0128><loc0000><loc0281><loc0204> Left:⟦ none⟧ Wrist:⟦ none⟧"
+    assert asked == {"detect red ball", "detect cardboard box", "detect lamb toy"}
+    moments = 0
+    for seed in range(60):
+        out = _tasked(labels, {"overlay": 1.0}, (6,), seed)[6]
+        # the skill target's own track boxes every camera at every frame; a moment's wrist box is not outlined
+        if out["annotation"].endswith(("; red ball", "; cardboard box")):
+            moments += 1
+            assert "image_1" not in out["target_boxes"]
+    assert moments
+
+
 def test_detect_asks_for_a_moment_in_proportion_to_its_weight(tmp_path):
     pytest.importorskip("autolabel_prompts")
     labels = _held_labels(tmp_path)
