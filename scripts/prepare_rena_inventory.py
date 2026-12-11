@@ -117,15 +117,36 @@ def graspable(name: str, rec: dict) -> bool:
     return not NOT_GRASPABLE.search(name.lower()) and name.lower() not in containers
 
 
+class ViewLabels:
+    """rena-al's labels of the cameras the detectors missed (missing_view/full/labels.jsonl), by moment, and the
+    moments they drop: a key and name whose agreed boxes they flag, and a robot whose camera names are swapped."""
+
+    def __init__(self, views: list[dict] = ()):
+        self._labels = collections.defaultdict(list)
+        for v in views:
+            self._labels[(v["key"], v["t"], v["name"])].append(v)
+        self._wrong = {(v["key"], v["name"]) for v in views if v["why"] == "source label issue"}
+        self._swapped = {v["key"].split("/")[0] for v in views if v["why"] == "camera-swap robot"}
+
+    def dropped(self, key: str, name: str) -> bool:
+        return (key, name) in self._wrong or key.split("/")[0] in self._swapped
+
+    def join(self, key: str, t: float, name: str, boxes: dict) -> tuple[dict, list[str]]:
+        """The moment's boxes with those its labels add, and the cameras its labels find the object not on."""
+        boxes, absent = dict(boxes), []
+        for v in self._labels.get((key, t, name), ()):
+            if v["label"] == "box":
+                boxes[v["cam"]] = v["box"]
+            elif v["label"] == "none":
+                absent.append(v["cam"])
+        return boxes, absent
+
+
 def inventory(multiview: list[dict], records: list[dict], views: list[dict] = ()) -> tuple[list[dict], dict[str, int]]:
     """Each episode's moments that keep two or more agreeing cameras and no look-alike, in frame order, with the views'
     labels; and how many moments the views gave a box, gave an absent camera, and dropped."""
     by_key = {rec["source_key"]: rec for rec in records}
-    labels = collections.defaultdict(list)
-    for v in views:
-        labels[(v["key"], v["t"], v["name"])].append(v)
-    wrong = {(v["key"], v["name"]) for v in views if v["why"] == "source label issue"}
-    swapped = {v["key"].split("/")[0] for v in views if v["why"] == "camera-swap robot"}
+    labels = ViewLabels(views)
     counts = dict.fromkeys(("box", "absent", "dropped"), 0)
     moments = collections.defaultdict(list)
     for row in multiview:
@@ -136,16 +157,10 @@ def inventory(multiview: list[dict], records: list[dict], views: list[dict] = ()
         frame = round(row["t"] * rec["fps"])
         if frame >= rec["n_frames"]:
             continue
-        if (row["key"], row["name"]) in wrong or row["key"].split("/")[0] in swapped:
+        if labels.dropped(row["key"], row["name"]):
             counts["dropped"] += 1
             continue
-        boxes = {cam: row["boxes"][cam] for cam in row["agree"]}
-        absent = []
-        for v in labels.get((row["key"], row["t"], row["name"]), ()):
-            if v["label"] == "box":
-                boxes[v["cam"]] = v["box"]
-            elif v["label"] == "none":
-                absent.append(v["cam"])
+        boxes, absent = labels.join(row["key"], row["t"], row["name"], {cam: row["boxes"][cam] for cam in row["agree"]})
         counts["box"] += len(boxes) > len(row["agree"])
         counts["absent"] += bool(absent)
         moments[rec["episode_index"]].append(
