@@ -102,7 +102,7 @@ def test_annotation_gives_the_skill_its_tracked_boxes_and_the_argus_phase():
     rec = _labels()
     right, wrist = loc_box([0.25, 0.25, 0.5, 0.5], (640, 480), 224), loc_box([0.0, 0.5, 0.5, 1.0], (640, 480), 224)
     assert rena_policy.annotation(rec, 10, boxes=True) == (
-        f"Right: {right} Wrist: {wrist}; pick up the white plush lamb toy; reach toward: white plush lamb toy"
+        f"Right: {right} Left:⟦ none⟧ Wrist: {wrist}; pick up the white plush lamb toy; reach toward: white plush lamb toy"
     )
     assert rena_policy.annotation(rec, 30, boxes=False) == "pick up the white plush lamb toy"
     assert rena_policy.annotation(rec, 60, boxes=False) == (
@@ -202,7 +202,11 @@ BALL_RIGHT, BALL_LEFT = "Right: <loc0588><loc0614><loc0665><loc0716>", "Left: <l
 
 
 def _inventory(labels):
-    ball = {"name": "red ball", "boxes": {"image_0": [0.6, 0.6, 0.7, 0.7], "image_2": [0.1, 0.1, 0.2, 0.2]}}
+    ball = {
+        "name": "red ball",
+        "boxes": {"image_0": [0.6, 0.6, 0.7, 0.7], "image_2": [0.1, 0.1, 0.2, 0.2]},
+        "absent": ["image_1"],
+    }
     moments = [
         {"frame": 0, "graspable": True} | ball,
         {
@@ -233,7 +237,7 @@ def test_swap_asks_early_in_the_pick_for_another_graspable_object_near_an_invent
         out = _tasked(labels, {"swap": 1.0}, (3, 10, 30), seed)
         assert {k: out[3][k] for k in ("prompt", "annotation", "target_boxes", "language_only", "drop_state")} == {
             "prompt": "pick red ball",
-            "annotation": f"{BALL_RIGHT} {BALL_LEFT}",
+            "annotation": f"{BALL_RIGHT} {BALL_LEFT} Wrist: none",
             "target_boxes": {},
             "language_only": True,
             "drop_state": True,
@@ -252,7 +256,7 @@ def test_detect_asks_for_an_object_near_an_inventory_moment_and_targets_its_box_
         out = _tasked(labels, {"detect": 1.0}, (3, 53, 25), seed)
         assert (out[53]["prompt"], out[53]["annotation"], out[53]["target_boxes"]) == (
             "detect red ball",
-            f"{BALL_RIGHT} {BALL_LEFT}",
+            f"{BALL_RIGHT} {BALL_LEFT} Wrist: none",
             {},
         )
         assert out[53]["language_only"]
@@ -271,7 +275,7 @@ def test_overlay_outlines_the_skill_target_or_a_nearby_moment_and_targets_every_
         # the pick target, seen by the wrist alone at frame 30, its deploy copy the same as its track here
         assert {k: out[30][k] for k in ("prompt", "annotation", "target_boxes", "language_only", "drop_state")} == {
             "prompt": "detect the outlined object",
-            "annotation": "Wrist: <loc0204><loc0102><loc0281><loc0204>; white plush lamb toy",
+            "annotation": "Right:⟦ none⟧ Left:⟦ none⟧ Wrist: <loc0204><loc0102><loc0281><loc0204>; white plush lamb toy",
             "target_boxes": {"image_1": [0.1, 0.1, 0.2, 0.2]},
             "language_only": True,
             "drop_state": True,
@@ -280,10 +284,12 @@ def test_overlay_outlines_the_skill_target_or_a_nearby_moment_and_targets_every_
         assert 1 <= len(out[3]["target_boxes"]) <= 2
         targets.add(out[3]["annotation"])
     assert targets == {
-        "Right: <loc0320><loc0256><loc0512><loc0512> Wrist: <loc0512><loc0000><loc0896><loc0512>; white plush lamb toy",
-        f"{BALL_RIGHT} {BALL_LEFT}; red ball",
-        "Right: <loc0128><loc0000><loc0281><loc0204> Wrist: <loc0128><loc0000><loc0204><loc0102>; cardboard box",
-        "Right: <loc0320><loc0256><loc0512><loc0512> Left: <loc0307><loc0358><loc0409><loc0435>; lamb toy",
+        "Right: <loc0320><loc0256><loc0512><loc0512> Left:⟦ none⟧ Wrist: <loc0512><loc0000><loc0896><loc0512>; "
+        "white plush lamb toy",
+        f"{BALL_RIGHT} {BALL_LEFT} Wrist: none; red ball",
+        "Right: <loc0128><loc0000><loc0281><loc0204> Left:⟦ none⟧ Wrist: <loc0128><loc0000><loc0204><loc0102>; "
+        "cardboard box",
+        "Right: <loc0320><loc0256><loc0512><loc0512> Left: <loc0307><loc0358><loc0409><loc0435> Wrist:⟦ none⟧; lamb toy",
     }
 
 
@@ -298,7 +304,7 @@ def test_frames_no_task_fits_keep_the_prompt_they_had_without_tasks(tmp_path):
         _tasked(labels, {"swap": 1.0}, (3,))
     # the skill target alone, without the inventory
     assert _tasked(labels, {"overlay": 1.0}, (30,))[30]["annotation"] == (
-        "Wrist: <loc0204><loc0102><loc0281><loc0204>; white plush lamb toy"
+        "Right:⟦ none⟧ Left:⟦ none⟧ Wrist: <loc0204><loc0102><loc0281><loc0204>; white plush lamb toy"
     )
 
 
@@ -379,6 +385,15 @@ def test_views_writes_every_robots_cameras_in_one_order_whatever_order_it_is_giv
     rena = [("Wrist", "c"), ("Left", "b"), ("Right", "a")]
     assert rena_policy.views(box, size, rena) == f"Right: {loc} Left: {loc} Wrist: {loc}"
     assert [name for name, _ in CAMS] == [n for n in rena_policy.VIEW_ORDER if n in dict(CAMS)]
+
+
+def test_views_writes_none_where_a_camera_misses_the_object_and_leaves_an_unknown_one_out_of_the_loss():
+    pytest.importorskip("autolabel_prompts")
+    sizes = {"image_0": (640, 480), "image_2": (480, 640)}
+    assert rena_policy.views({"image_0": [0.0, 0.0, 0.5, 0.5]}, sizes, absent=["image_2"]) == (
+        "Right: <loc0128><loc0000><loc0512><loc0512> Left: none Wrist:⟦ none⟧"
+    )
+    assert rena_policy.views({}, sizes, absent=["image_2"]) == ""
 
 
 def test_a_stored_two_arm_target_is_read_back_right_arm_first_and_any_other_as_it_is():

@@ -60,9 +60,9 @@ def overlay(
     """A sample that names its object and boxes it ("name", and "boxes": {slot: [x0, y0, x1, y1] fractions}, "image"
     for the slot of a sample of one image) asked the other way round, as the robot frames' overlay task is: a jittered
     copy of the box outlined on its image (on one or two of a sample's several), OVERLAY_PROMPT, and as the target the
-    clean box then the name, "<loc..>x4 <name>", or for several images each one's box as the sample's views name them
-    ({camera name: slot}, written in rena_policy.VIEW_ORDER) then the name, "Scene: <loc..>x4 Left wrist: <loc..>x4;
-    <name>"; None for any other sample."""
+    clean box then the name, "<loc..>x4 <name>", or for several images each of the sample's views ({camera name:
+    slot}, written in rena_policy.VIEW_ORDER, an unboxed one left out of the loss: rena_policy.views) then the name,
+    "Scene: <loc..>x4 Right wrist:⟦ none⟧ Left wrist: <loc..>x4; <name>"; None for any other sample."""
     from autolabel_prompts import Mix
     from autolabel_prompts import loc_box
 

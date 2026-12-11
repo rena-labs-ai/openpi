@@ -29,6 +29,7 @@ import einops
 import numpy as np
 
 from openpi import transforms
+from openpi.models import tokenizer as _tokenizer
 
 if TYPE_CHECKING:
     from autolabel_prompts import Mix
@@ -67,16 +68,29 @@ def arms_in_order(target: str) -> str:
     return "; ".join(sorted(parts, key=lambda part: ARM_ORDER.index(arm(part))))
 
 
-def views(boxes: dict[str, list[float]], sizes: dict, cameras=None) -> str:
-    """Each camera's box (x0, y0, x1, y1 as fractions of its (width, height) image in sizes) as "<name>: <loc..>x4",
-    for each of cameras, (name, key) pairs (rena's autolabel_prompts.CAMS by default), that has a box, in VIEW_ORDER:
-    "Right: <loc..>x4 Left: ... Wrist: ...", "Scene: <loc..>x4 Right wrist: ... Left wrist: ..."."""
+def views(boxes: dict[str, list[float]], sizes: dict, cameras=None, absent=()) -> str:
+    """Every one of cameras, (name, key) pairs (rena's autolabel_prompts.CAMS by default), in VIEW_ORDER: "<name>:
+    <loc..>x4" where boxes has its box (x0, y0, x1, y1 as fractions of its (width, height) image in sizes), "<name>:
+    none" where absent says the object is not on it, and where no label says either, " none" as a span the target loss
+    leaves out (tokenizer.NO_LOSS_START), so the target keeps its form without teaching that the camera misses the
+    object: "Right: <loc..>x4 Left: none Wrist:⟦ none⟧", "Scene: <loc..>x4 Right wrist: ... Left wrist: ..."; "" without
+    a box."""
     from autolabel_prompts import CAMS
     from autolabel_prompts import Mix
     from autolabel_prompts import loc_box
 
+    if not boxes:
+        return ""
+
+    def value(k: str) -> str:
+        if k in boxes:
+            return f" {loc_box(boxes[k], sizes[k], Mix.input_px)}"
+        if k in absent:
+            return " none"
+        return f"{_tokenizer.NO_LOSS_START} none{_tokenizer.NO_LOSS_END}"
+
     ordered = sorted(cameras or CAMS, key=lambda camera: VIEW_ORDER.index(camera[0]))
-    return " ".join(f"{name}: {loc_box(boxes[k], sizes[k], Mix.input_px)}" for name, k in ordered if k in boxes)
+    return " ".join(f"{name}:{value(k)}" for name, k in ordered)
 
 
 def jitter(box: list[float], rng: np.random.Generator, amount: float = 0.1) -> list[float]:
@@ -174,13 +188,15 @@ def annotation(
 ) -> str:
     """A frame's annotation for the backbone's language targets, from its rena-autolabel labels. Located first, as
     pi0.5 and PaliGemma's detection put it: with boxes, the skill target's box on each camera that sees it from the
-    clean track, as PaliGemma <loc> tokens over the padded square input. Then the skill phrased as argus phrases its
-    commands, which pi05_base already predicts better than the task grammar's terse form, with argus's names or the
-    instruction's where `names` gives them (autolabel_prompts.class_names). Then the phase of argus's timeline the frame
-    is in, where the labels carry the timeline. The skill is left out when `prompt` already states it with these names
-    or more specific ones, so the target never asks for a copy of the prompt:
+    clean track, as PaliGemma <loc> tokens over the padded square input, and the other cameras left out of the loss
+    (views). Then the skill phrased as argus phrases its commands, which pi05_base already predicts better than the task
+    grammar's terse form, with argus's names or the instruction's where `names` gives them
+    (autolabel_prompts.class_names). Then the phase of argus's timeline the frame is in, where the labels carry the
+    timeline. The skill is left out when `prompt` already states it with these names or more specific ones, so the
+    target never asks for a copy of the prompt:
 
-        Right: <loc..>x4 Wrist: <loc..>x4; pick up the white plush lamb toy; lower and release: teal plush toy, into the bin
+        Right: <loc..>x4 Left:⟦ none⟧ Wrist: <loc..>x4; pick up the white plush lamb toy; lower and release: teal plush
+        toy, into the bin
     """
     from autolabel_prompts import skill_at
     from autolabel_prompts import skill_text
@@ -364,8 +380,8 @@ def _iou(a: list[float], b: list[float]) -> float:
 
 
 def overlay_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generator, mix: "Mix") -> dict:
-    """An object outlined on one or two cameras that see it, OVERLAY_PROMPT, and as the target its clean box on every
-    camera that sees it, then its name: "Right: <loc..>x4 Wrist: <loc..>x4; white plush lamb toy". The object is the
+    """An object outlined on one or two cameras that see it, OVERLAY_PROMPT, and as the target every camera's view of
+    it (views), then its name: "Right: <loc..>x4 Left: none Wrist: <loc..>x4; white plush lamb toy". The object is the
     skill's target (its deploy copy outlined as often as box prompts show it, named by argus or the instruction as
     often as annotations are) or, half the time where there is one, an inventory moment near the frame (its box
     jittered as often); {} where neither is seen."""
@@ -375,9 +391,10 @@ def overlay_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Gene
     sk = skill_at(rec, frame)
     clean = skill_boxes(sk, frame) if sk is not None else {}
     near = _near(moments, frame)
+    absent = ()
     if near and (not clean or rng.random() < 0.5):
         moment = near[rng.integers(len(near))]
-        clean, name = moment["boxes"], moment["name"]
+        clean, name, absent = moment["boxes"], moment["name"], moment.get("absent", ())
         shown = {c: jitter(b, rng) for c, b in clean.items()} if rng.random() < mix.deploy else clean
     elif clean:
         key = "object" if sk["name"] == "pick" else "container"
@@ -391,15 +408,15 @@ def overlay_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Gene
     return {
         "prompt": OVERLAY_PROMPT,
         "target_boxes": {str(c): shown[c] for c in drawn},
-        "annotation": f"{views(clean, rec['image_sizes'])}; {name}",
+        "annotation": f"{views(clean, rec['image_sizes'], absent=absent)}; {name}",
     }
 
 
 def swap_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generator, mix: "Mix") -> dict:
     """Early in the pick, near an inventory moment, the pick skill's prompt for another graspable object there, and
-    its box on each camera as the target, as a robot asked for the other object would have to find it; {} elsewhere,
-    and where the other object's box overlaps the pick target's on a camera (IoU over a half: the same object named
-    otherwise)."""
+    every camera's view of it (views) as the target, as a robot asked for the other object would have to find it; {}
+    elsewhere, and where the other object's box overlaps the pick target's on a camera (IoU over a half: the same object
+    named otherwise)."""
     from autolabel_prompts import skill_text
 
     pick = next((sk for sk in rec["skills"] if sk["name"] == "pick"), None)
@@ -419,13 +436,13 @@ def swap_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generat
     return {
         "prompt": skill_text({"name": "pick", "object": other["name"]}),
         "target_boxes": {},
-        "annotation": views(other["boxes"], rec["image_sizes"]),
+        "annotation": views(other["boxes"], rec["image_sizes"], absent=other.get("absent", ())),
     }
 
 
 def detect_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generator, mix: "Mix") -> dict:
-    """Near an inventory moment, "detect <name>" for one of its objects and its box on each camera as the target;
-    {} elsewhere."""
+    """Near an inventory moment, "detect <name>" for one of its objects and every camera's view of it (views) as the
+    target; {} elsewhere."""
     near = _near(moments, frame)
     if not near:
         return {}
@@ -433,7 +450,7 @@ def detect_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Gener
     return {
         "prompt": f"detect {moment['name']}",
         "target_boxes": {},
-        "annotation": views(moment["boxes"], rec["image_sizes"]),
+        "annotation": views(moment["boxes"], rec["image_sizes"], absent=moment.get("absent", ())),
     }
 
 

@@ -126,8 +126,9 @@ def test_an_overlay_outlines_a_jittered_copy_of_the_box_and_targets_the_clean_bo
     assert vl_data.overlay({"prompt": "detect cup", "target": "<loc0001>" * 4}, {"base_0_rgb": image}, rng) is None
 
 
-def test_an_overlay_of_several_cameras_outlines_one_or_two_and_targets_every_box_in_the_views_order():
-    images = {slot: np.full((480, 640, 3), 100, np.uint8) for slot in ("base_0_rgb", "right_wrist_0_rgb")}
+def test_an_overlay_of_several_cameras_outlines_one_or_two_and_targets_every_view_in_the_views_order():
+    slots = ("base_0_rgb", "left_wrist_0_rgb", "right_wrist_0_rgb")
+    images = {slot: np.full((480, 640, 3), 100, np.uint8) for slot in slots}
     sample = {
         "name": "towel",
         "boxes": {"right_wrist_0_rgb": [0.0, 0.5, 0.5, 1.0], "base_0_rgb": [0.25, 0.5, 0.5, 0.75]},
@@ -138,22 +139,23 @@ def test_an_overlay_of_several_cameras_outlines_one_or_two_and_targets_every_box
     for _ in range(40):
         shown, prompt, target = vl_data.overlay(sample, images, rng)
         assert prompt == "detect the outlined object"
-        assert (
-            target
-            == "Scene: <loc0512><loc0256><loc0704><loc0512> Right wrist: <loc0512><loc0000><loc0896><loc0512>; towel"
+        assert target == (
+            "Scene: <loc0512><loc0256><loc0704><loc0512> Right wrist: <loc0512><loc0000><loc0896><loc0512> "
+            "Left wrist:⟦ none⟧; towel"
         )
         outlined.append(sum(_magenta_extent(shown[s], images[s]) is not None for s in images))
     assert set(outlined) == {1, 2}
 
 
-def test_a_multi_view_sample_targets_its_boxes_in_view_order_whatever_order_it_was_saved_in(tmp_path):
+def test_a_multi_view_sample_targets_its_views_in_view_order_whatever_order_it_was_saved_in(tmp_path):
     from autolabel_prompts import loc_box
 
     (tmp_path / "images").mkdir()
-    for slot in ("left_wrist_0_rgb", "right_wrist_0_rgb"):
+    slots = ("left_wrist_0_rgb", "right_wrist_0_rgb", "base_0_rgb")
+    for slot in slots:
         Image.fromarray(np.zeros((480, 640, 3), np.uint8)).save(tmp_path / "images" / f"{slot}.jpg")
     sample = {
-        "images": {slot: f"images/{slot}.jpg" for slot in ("left_wrist_0_rgb", "right_wrist_0_rgb")},
+        "images": {slot: f"images/{slot}.jpg" for slot in slots},
         "prompt": "detect cup",
         "target": "Left wrist: <loc0000><loc0000><loc0000><loc0000> Right wrist: <loc0000><loc0000><loc0000><loc0000>",
         "name": "cup",
@@ -162,7 +164,7 @@ def test_a_multi_view_sample_targets_its_boxes_in_view_order_whatever_order_it_w
     }
     (tmp_path / "samples.jsonl").write_text(json.dumps(sample) + "\n")
     left, right = (loc_box(sample["boxes"][f"{side}_wrist_0_rgb"], (640, 480), 224) for side in ("left", "right"))
-    assert vl_data.VLDataset(tmp_path)[0]["annotation"] == f"Right wrist: {right} Left wrist: {left}"
+    assert vl_data.VLDataset(tmp_path)[0]["annotation"] == f"Scene:⟦ none⟧ Right wrist: {right} Left wrist: {left}"
 
 
 def test_a_set_asks_its_named_and_boxed_samples_as_overlays_at_its_overlay_share(tmp_path):
