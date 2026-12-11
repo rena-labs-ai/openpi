@@ -328,6 +328,42 @@ def test_frames_no_task_fits_keep_the_prompt_they_had_without_tasks(tmp_path):
     )
 
 
+def _task_rates(labels, tasks, frame, draws=2000):
+    def kind(out):
+        if not out.get("language_only"):
+            return "none"
+        if out["prompt"] == rena_policy.OVERLAY_PROMPT:
+            return "overlay"
+        return "detect" if out["prompt"].startswith("detect ") else "swap"
+
+    counts = collections.Counter(kind(_tasked(labels, tasks, (frame,), seed)[frame]) for seed in range(draws))
+    return {k: round(v / draws, 2) for k, v in sorted(counts.items())}
+
+
+def test_each_task_is_drawn_with_its_share_as_its_chance_on_the_frames_it_fits(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    _inventory(labels)
+    tasks = {"overlay": 0.2, "swap": 0.3, "detect": 0.4}
+    rates = _task_rates(labels, tasks, 3)
+    assert rates.keys() == {"overlay", "swap", "detect", "none"}
+    assert all(abs(rates[k] - p) <= 0.04 for k, p in (tasks | {"none": 0.1}).items()), rates
+    # late in the pick swap does not fit: the others keep their chance
+    rates = _task_rates(labels, tasks, 53)
+    assert rates.keys() == {"overlay", "detect", "none"}
+    assert all(abs(rates[k] - p) <= 0.04 for k, p in {"overlay": 0.2, "detect": 0.4, "none": 0.4}.items()), rates
+
+
+@pytest.mark.parametrize(("weight", "rate"), [(1.0, 0.2), (2.5, 0.5), (10.0, 0.8)])
+def test_detect_asks_about_a_frame_as_often_as_its_moments_weigh_up_to_the_cap(tmp_path, weight, rate):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    _inventory(labels)
+    # frame 53 is near the ball's moment at 50 alone; a weight of 10 is capped at 4
+    _weigh(labels, {"red ball": weight})
+    assert abs(_task_rates(labels, {"detect": 0.2}, 53)["detect"] - rate) <= 0.04
+
+
 def test_tasks_that_cannot_be_built_are_refused():
     with pytest.raises(ValueError, match="unknown tasks"):
         rena_policy.AutolabelPrompt("x", annotate=True, tasks={"identify": 0.1})

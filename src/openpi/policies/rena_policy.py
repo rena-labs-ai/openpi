@@ -227,7 +227,8 @@ class AutolabelPrompt(transforms.DataTransformFn):
     annotate, the frame's annotation for the backbone's target, with the boxes only when the prompt gives none; with
     state_in_prompt as well, only on frames whose prompt leaves the state out, since pi05_base answers a prompt that
     carries the state with actions, not language. With tasks, a share of the frames instead teach the backbone to
-    ground objects (TASKS), the skill's target and the inventory moments of inventory.jsonl beside the labels.
+    ground objects (TASKS), the skill's target and the inventory moments of inventory.jsonl beside the labels, rare
+    objects more often (_task).
     It is a repack transform, so it never runs at serving time.
 
     autolabel_prompts (rena-autolabel/packages/autolabel-prompts) and rena_task_grammar must be importable."""
@@ -239,8 +240,8 @@ class AutolabelPrompt(transforms.DataTransformFn):
     seed: int | None = None
     annotate: bool = False
     state_in_prompt: bool = False
-    # Each grounding task's (TASKS) share of the frames, drawn once per frame; a frame its task does not fit, or a
-    # stage-only one, keeps its prompt. Needs annotate.
+    # Each grounding task's (TASKS) chance on a frame it fits, detect's scaled by the frame's category weight (_task);
+    # a frame no task is drawn for, or a stage-only one, keeps its prompt. Needs annotate.
     tasks: Mapping[str, float] = dataclasses.field(default_factory=dict)
     # Of the frames a pick-and-place recording holds its object on (pick done, place not), the share prompted with the
     # pick skill, as a robot asked to pick is until it stops, that train the stage head alone: picked_placing.
@@ -329,14 +330,21 @@ class AutolabelPrompt(transforms.DataTransformFn):
 
     def _task(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
         """The frame as the grounding task drawn for it: a language target alone, with the state left out of the
-        prompt; {} where none is drawn or the one drawn does not fit the frame."""
-        draw = rng.random()
-        for name, share in self.tasks.items():
-            if draw < share:
-                moments = self._inventory.get(rec["episode_index"], [])
-                built = TASKS[name](rec, moments, frame, rng, self.mix)
-                return built and built | {"language_only": True, "drop_state": True}
-            draw -= share
+        prompt; {} where none is drawn. Each task that fits the frame is drawn with its share as its chance, detect's
+        times the mean weight of the inventory moments near the frame (at most FRAME_WEIGHT_CAP), so frames of rare
+        objects are asked about more often; chances that add up to more than 1 are scaled down to 1."""
+        moments = self._inventory.get(rec["episode_index"], [])
+        built = {name: TASKS[name](rec, moments, frame, rng, self.mix) for name, share in self.tasks.items() if share}
+        near = _near(moments, frame)
+        scale = min(FRAME_WEIGHT_CAP, np.mean([m.get("weight", 1.0) for m in near])) if near else 1.0
+        chances = {
+            name: self.tasks[name] * (scale if name == "detect" else 1.0) for name, task in built.items() if task
+        }
+        draw = rng.random() * max(1.0, sum(chances.values()))
+        for name, chance in chances.items():
+            if draw < chance:
+                return built[name] | {"language_only": True, "drop_state": True}
+            draw -= chance
         return {}
 
     def _picking_while_holding(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
