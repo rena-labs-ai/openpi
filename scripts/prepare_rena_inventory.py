@@ -164,16 +164,18 @@ def inventory(multiview: list[dict], records: list[dict], views: list[dict] = ()
     return lines, counts
 
 
-def main(multiview: pathlib.Path, dataset: pathlib.Path, views: pathlib.Path | None = None) -> None:
+def main(
+    multiview: pathlib.Path, dataset: pathlib.Path, views: pathlib.Path | None = None, out: str = "inventory.jsonl"
+) -> None:
     rows = [json.loads(line) for line in multiview.read_text().splitlines() if line]
     records = [json.loads(line) for line in (dataset / "meta/autolabel.jsonl").read_text().splitlines() if line]
     labels = [json.loads(line) for line in views.read_text().splitlines() if line] if views else []
     lines, counts = inventory(rows, records, labels)
     lines = weigh(lines)
-    (dataset / "meta/inventory.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
+    (dataset / "meta" / out).write_text("".join(json.dumps(line) + "\n" for line in lines))
     n = sum(len(line["moments"]) for line in lines)
     grasp = sum(m["graspable"] for line in lines for m in line["moments"])
-    print(f"{len(lines)} of {len(records)} episodes, {n} moments ({grasp} graspable) -> {dataset}/meta/inventory.jsonl")
+    print(f"{len(lines)} of {len(records)} episodes, {n} moments ({grasp} graspable) -> {dataset}/meta/{out}")
     print(
         f"views: {counts['box']} moments gained a box, {counts['absent']} an absent camera; {counts['dropped']} dropped"
     )

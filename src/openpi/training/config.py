@@ -406,6 +406,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     vl_weights: Sequence[float] = ()
     # Each grounding task's share of the robot frames (rena_policy.AutolabelPrompt.tasks).
     tasks: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    # The tasks' inventory moments' file beside the labels (rena_policy.AutolabelPrompt.inventory).
+    inventory: str = "inventory.jsonl"
     # The share of the vision-language datasets' samples that name and box their object asked as overlays
     # (vl_data.overlay).
     vl_overlay: float = 0.0
@@ -460,6 +462,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     annotate=targets,
                     state_in_prompt=model_config.discrete_state_input,
                     tasks=self.tasks if targets else {},
+                    inventory=self.inventory,
                     pick_when_holding=self.pick_when_holding,
                     prompt_mix=self.prompt_mix,
                     box_dropout=self.box_dropout,
@@ -850,9 +853,13 @@ GROUNDING_BOX_DROPOUT = {"image_0": 0.15, "image_2": 0.15, "image_1": 0.05}
 # Tuned by scripts/rena_prompt_shares.py: overlay fits 89% of the robot frames and detect 8%, for 3% and 2% of all
 # training samples; swap fits 1%, too few for 2% of all samples, so it takes the rest of the draw.
 GROUNDING_TASKS = {"overlay": 0.037, "swap": 0.688, "detect": 0.274}
-# The grounding tasks' held-out frames (scripts/prepare_dense_data.py tasks).
+# The grounding tasks' inventory: the moments with rena-al's missing-view labels and category weights
+# (scripts/prepare_rena_inventory.py --views ... --out inventory_views.jsonl).
+GROUNDING_INVENTORY = "inventory_views.jsonl"
+# The grounding tasks' held-out frames, prompted from that inventory with every camera written
+# (scripts/prepare_dense_data.py tasks --inventory inventory_views.jsonl --out $HF_LEROBOT_HOME/vl/views).
 GROUNDING_HOLDOUTS = tuple(
-    f"vl/rena_{task}_{part}" for task in ("swap", "overlay", "mvdetect") for part in ("toronto", "holdout")
+    f"vl/views/rena_{task}_{part}" for task in ("swap", "overlay", "mvdetect") for part in ("toronto", "holdout")
 )
 
 
@@ -893,6 +900,7 @@ def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
             prompt_mix=GROUNDING_MIX,
             box_dropout=GROUNDING_BOX_DROPOUT,
             tasks=GROUNDING_TASKS,
+            inventory=GROUNDING_INVENTORY,
             vl_overlay=0.3,
             pick_when_holding=0.25,
         ),

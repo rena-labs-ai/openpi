@@ -283,6 +283,7 @@ def tasks(
     seed: int = 0,
     max_side: int = 448,
     workers: int = 22,
+    inventory: str = "inventory.jsonl",
 ) -> None:
     """vl/rena_{swap,overlay,mvdetect}_{toronto,holdout}: at most n frames each of our held-out and Toronto episodes,
     evenly spread over those (every `every`th frame of each episode) a grounding task fits, prompted by
@@ -295,7 +296,13 @@ def tasks(
     vids = {source_key(k): v for k, v in items_of(items, "rena", videos).items()}
     for task, set_name in TASK_SETS.items():
         prompter = rena_policy.AutolabelPrompt(
-            str(labels), boxes_in="image", annotate=True, state_in_prompt=True, seed=seed, tasks={task: 1.0}
+            str(labels),
+            inventory=inventory,
+            boxes_in="image",
+            annotate=True,
+            state_in_prompt=True,
+            seed=seed,
+            tasks={task: 1.0},
         )
         for part, suffix in (("site", "toronto"), ("holdout", "holdout")):
             fits = []

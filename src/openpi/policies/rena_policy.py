@@ -234,6 +234,8 @@ class AutolabelPrompt(transforms.DataTransformFn):
     autolabel_prompts (rena-autolabel/packages/autolabel-prompts) and rena_task_grammar must be importable."""
 
     labels_path: str
+    # The inventory moments' file beside the labels (scripts/prepare_rena_inventory.py --out).
+    inventory: str = "inventory.jsonl"
     state_dropout: float = 0.0
     boxes_in: Literal["text", "image", "none"] = "text"
     # Fixes each frame's draw, for evaluations that must give every model the same prompts.
@@ -269,9 +271,9 @@ class AutolabelPrompt(transforms.DataTransformFn):
 
     @functools.cached_property
     def _inventory(self) -> dict[int, list[dict]]:
-        """Each episode's inventory moments (scripts/prepare_rena_inventory.py), from inventory.jsonl beside the labels;
-        none when it is missing, unless a task that only grounds inventory moments is asked for."""
-        path = pathlib.Path(self.labels_path).with_name("inventory.jsonl")
+        """Each episode's inventory moments (scripts/prepare_rena_inventory.py), from the inventory file beside the
+        labels; none when it is missing, unless a task that only grounds inventory moments is asked for."""
+        path = pathlib.Path(self.labels_path).with_name(self.inventory)
         if not path.exists():
             if self.tasks.get("swap") or self.tasks.get("detect"):
                 raise FileNotFoundError(f"{path}: swap and detect need it (scripts/prepare_rena_inventory.py)")
