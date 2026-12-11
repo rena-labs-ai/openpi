@@ -5,7 +5,7 @@ is in the episode, and its name needs no parenthetical to tell it from a like ob
 autolabel.jsonl:
 
     {"episode_index": 3, "moments": [{"frame": 50, "name": "blue plush elephant", "boxes": {"image_0": [x0, y0, x1, y1],
-     ...}, "absent": ["image_1"], "graspable": true}, ...]}
+     ...}, "absent": ["image_1"], "graspable": true, "category": "plush", "weight": 0.49}, ...]}
 
 Boxes are fractions of each camera's image, on the agreeing cameras. With --views, rena-al's labels of the cameras the
 detectors missed (missing_view/full/labels.jsonl: one row per key, t, name and camera, "label" "box" with its "box",
@@ -14,6 +14,12 @@ neither is unknown, and the targets leave it out of the loss (rena_policy.views)
 whose labels are wrong: every moment of a key and name whose agreed boxes they flag ("source label issue"), and every
 moment of a robot whose camera names are swapped ("camera-swap robot", the key's first folder). A moment is not
 graspable when it names a container or furniture, or the episode's place container.
+
+Each moment also has its object's "category" (category: "trash can", "plush", or the name's last word, a plural made
+singular) and "weight", which rena_policy's grounding tasks draw moments by: 1/sqrt of the category's share of the
+moments as frames and their moments are drawn evenly, scaled so that the mean over moment frames of their moments'
+mean weight, capped at rena_policy.FRAME_WEIGHT_CAP, is 1. Rare objects are asked about more often, and detect, which
+scales a frame's chance by that capped mean, asks about as many frames as before.
 
     uv run scripts/prepare_rena_inventory.py --multiview MULTIVIEW/rena.jsonl \
         --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v4 --views MISSING_VIEW/full/labels.jsonl
@@ -26,10 +32,78 @@ import re
 
 import tyro
 
+from openpi.policies.rena_policy import FRAME_WEIGHT_CAP
+
 NOT_GRASPABLE = re.compile(
     r"\b(?:box|bin|basket|bag|shelf|rack|table|desk|drawer|cabinet|hamper|bucket|tray|crate|trash can|chair|sofa|couch"
     r"|bed|door|rug)(?:es|s)?\b"
 )
+
+
+# Names of one kind of object whose last word does not say which: matched as whole words anywhere in the name.
+KINDS = {
+    "trash can": "trash can",
+    "plush": "plush",
+    "stuffed animal": "plush",
+    "stuffed toy": "plush",
+    "teddy bear": "plush",
+}
+
+
+def categories(names: set[str]) -> dict[str, str]:
+    """Each name's object category: the kind KINDS gives a phrase in it, or else its last word, without a plural "s"
+    where another name ends in the singular ("green slippers" and "slipper", but "pint glass")."""
+    last = {name: name.lower().split()[-1] for name in names}
+    singular = set(last.values())
+    out = {}
+    for name in names:
+        kind = next((k for phrase, k in KINDS.items() if f" {phrase} " in f" {name.lower()} "), None)
+        word = last[name]
+        out[name] = kind or (word[:-1] if word.endswith("s") and word[:-1] in singular else word)
+    return out
+
+
+def _frames(lines: list[dict]) -> list[list[dict]]:
+    """The moments of each episode's frame that has any."""
+    frames = collections.defaultdict(list)
+    for line in lines:
+        for m in line["moments"]:
+            frames[(line["episode_index"], m["frame"])].append(m)
+    return list(frames.values())
+
+
+def category_mix(lines: list[dict], *, weighted: bool = False, key: str = "category") -> dict:
+    """Each category's (or other key's) share of the moments detect asks about, most first: frames drawn evenly and one
+    of their moments evenly, or weighted, as the grounding tasks draw them by weight."""
+    mix = collections.Counter()
+    for moments in _frames(lines):
+        weights = [m["weight"] if weighted else 1.0 for m in moments]
+        scale = min(FRAME_WEIGHT_CAP, sum(weights) / len(weights)) if weighted else 1.0
+        for m, w in zip(moments, weights, strict=True):
+            mix[m[key]] += scale * w / sum(weights)
+    total = sum(mix.values())
+    return {k: v / total for k, v in mix.most_common()}
+
+
+def weigh(lines: list[dict]) -> list[dict]:
+    """The lines with each moment's category and weight (the module docstring)."""
+    cats = categories({m["name"] for line in lines for m in line["moments"]})
+    lines = [line | {"moments": [m | {"category": cats[m["name"]]} for m in line["moments"]]} for line in lines]
+    raw = {k: share**-0.5 for k, share in category_mix(lines).items()}
+    frames = [sum(raw[m["category"]] for m in ms) / len(ms) for ms in _frames(lines)]
+
+    def mean_scale(c: float) -> float:
+        return sum(min(FRAME_WEIGHT_CAP, c * r) for r in frames) / len(frames)
+
+    # every frame scales by at least 1 at hi, and the mean scale grows with c
+    lo, hi = 0.0, 1 / min(frames)
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        lo, hi = (mid, hi) if mean_scale(mid) < 1 else (lo, mid)
+    return [
+        line | {"moments": [m | {"weight": round(hi * raw[m["category"]], 4)} for m in line["moments"]]}
+        for line in lines
+    ]
 
 
 def source_key(key: str) -> str:
@@ -95,6 +169,7 @@ def main(multiview: pathlib.Path, dataset: pathlib.Path, views: pathlib.Path | N
     records = [json.loads(line) for line in (dataset / "meta/autolabel.jsonl").read_text().splitlines() if line]
     labels = [json.loads(line) for line in views.read_text().splitlines() if line] if views else []
     lines, counts = inventory(rows, records, labels)
+    lines = weigh(lines)
     (dataset / "meta/inventory.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
     n = sum(len(line["moments"]) for line in lines)
     grasp = sum(m["graspable"] for line in lines for m in line["moments"])
@@ -102,6 +177,19 @@ def main(multiview: pathlib.Path, dataset: pathlib.Path, views: pathlib.Path | N
     print(
         f"views: {counts['box']} moments gained a box, {counts['absent']} an absent camera; {counts['dropped']} dropped"
     )
+    print_mix(lines)
+
+
+def print_mix(lines: list[dict]) -> None:
+    """The not graspable moments' (containers and furniture) and the ten commonest categories' shares of detect's
+    moments, drawn evenly and by weight; and those categories' weights."""
+    for weighted in (False, True):
+        mix = category_mix(lines, weighted=weighted)
+        held = category_mix(lines, weighted=weighted, key="graspable").get(False, 0.0)
+        top = ", ".join(f"{k} {v:.1%}" for k, v in list(mix.items())[:10])
+        print(f"{'by weight' if weighted else 'evenly'}: not graspable {held:.1%}; {top}")
+    weights = {m["category"]: m["weight"] for line in lines for m in line["moments"]}
+    print("weights: " + ", ".join(f"{k} {weights[k]:.2f}" for k in list(category_mix(lines))[:10]))
 
 
 if __name__ == "__main__":
