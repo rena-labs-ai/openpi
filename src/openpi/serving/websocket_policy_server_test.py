@@ -309,3 +309,26 @@ def test_healthz_advertises_robot_first():
     _, body = server._process_request(_Connection(), _Request("/healthz"))  # noqa: SLF001
 
     assert json.loads(body)["robot_first"] is True
+
+
+def test_each_connection_to_a_model_gets_its_own_copy_of_a_policy_with_client_state():
+    class _PerClient:
+        metadata: ClassVar[dict] = {}
+
+        def __init__(self, copies=None):
+            self.copies, self.calls = copies if copies is not None else [], 0
+
+        def for_connection(self):
+            self.copies.append(_PerClient(self.copies))
+            return self.copies[-1]
+
+        def infer(self, obs):
+            self.calls += 1
+            return {"actions": [0.0]}
+
+    policy = _PerClient()
+    server = WebsocketPolicyServer(policies={DEFAULT: policy}, default=DEFAULT)
+    _replies(server, [{"x": 1}, {"x": 2}])
+    _replies(server, [{"x": 3}])
+    assert [c.calls for c in policy.copies] == [2, 1]
+    assert policy.calls == 0
