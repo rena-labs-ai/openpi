@@ -850,9 +850,10 @@ PANTHEON_WEIGHTS = {
 GROUNDING_MIX = Mix(task=0.05, skill=0.15, boxes=0.80, nameless=0.375)
 # The deployed grounder boxes the target on the wrist camera in every eval trial, on the right 92% and the left 76%.
 GROUNDING_BOX_DROPOUT = {"image_0": 0.15, "image_2": 0.15, "image_1": 0.05}
-# Tuned by scripts/rena_prompt_shares.py: overlay fits 89% of the robot frames and detect 8%, for 3% and 2% of all
-# training samples; swap fits 1%, too few for 2% of all samples, so it takes the rest of the draw.
-GROUNDING_TASKS = {"overlay": 0.037, "swap": 0.688, "detect": 0.274}
+# Tuned by scripts/rena_prompt_shares.py for overlay 3%, swap 2% and detect 1% of all training samples. Overlay fits
+# 88% of the robot frames, detect 5.4% and swap 2.1%, all of them detect frames: swap reaches at most 1.9% of all
+# samples even drawn alone, so detect is set for its 1% and swap takes the rest of the draw, 1.5%.
+GROUNDING_TASKS = {"overlay": 0.04, "swap": 0.78, "detect": 0.18}
 # The grounding tasks' inventory: the moments with rena-al's missing-view labels and category weights
 # (scripts/prepare_rena_inventory.py --views ... --out inventory_views.jsonl).
 GROUNDING_INVENTORY = "inventory_views.jsonl"
@@ -869,14 +870,16 @@ def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
     objects (rena_policy.TASKS); the VL share on boxes with names (Pantheon's and our episodes' dense inventory boxes,
     RoboRefIt, RefCOCO), 30% of them asked as overlays, beside the Pantheon subtask sets and RoboPoint's object
     points. Within the VL share: Pantheon 40% (each set by PANTHEON_WEIGHTS, a quarter its subtask set and three
-    quarters its dense boxes), RoboRefIt and our dense boxes 20% each, RoboPoint objects and RefCOCO 10% each."""
+    quarters its dense boxes), RoboRefIt and our dense boxes on all three cameras (vl/dense_rena_mv) 20% each,
+    RoboPoint objects and RefCOCO 10% each. The grounding sets are scored by their targets' cross-entropy
+    (language_holdouts); decoded boxes on RefCOCO alone, as that score reads a single box."""
     pantheon = {}
     for d, w in PANTHEON_WEIGHTS.items():
         multi = d in ARGUS_MULTI_CAMERA
         share = 0.4 * w / sum(PANTHEON_WEIGHTS.values())
         pantheon[f"vl/argus_{d}_allcams" if multi else f"vl/argus_{d}"] = share / 4
         pantheon[f"vl/dense_{d}_mv" if multi else f"vl/dense_{d}"] = share * 3 / 4
-    vl = {"vl/roborefit_train": 0.2, "vl/dense_rena": 0.2, "vl/robopoint_object": 0.1, "vl/refcoco": 0.1} | pantheon
+    vl = {"vl/roborefit_train": 0.2, "vl/dense_rena_mv": 0.2, "vl/robopoint_object": 0.1, "vl/refcoco": 0.1} | pantheon
     config = _rena(
         name,
         state=True,
@@ -905,6 +908,7 @@ def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
             pick_when_holding=0.25,
         ),
         language_holdouts=(*GROUNDING_HOLDOUTS, *(f"{d}/val" for d in pantheon)),
+        detect_holdouts=("vl/refcoco_val",),
     )
 
 
