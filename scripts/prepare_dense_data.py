@@ -7,6 +7,10 @@ argus_track/dense_items.jsonl names, at the frame the detectors saw, and saved w
     # our episodes' boxes, one image each, on rena_split's train part only
     uv run scripts/prepare_dense_data.py rena --dense DENSE --items ITEMS --videos AUTOLABEL_DATA \
         --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v4 --out $HF_LEROBOT_HOME/vl/dense_rena
+    # our episodes' boxes, every camera a sample's image in its slot, as the robot frames' grounding tasks show them
+    uv run scripts/prepare_dense_data.py rena_mv --dense DENSE --items ITEMS --videos AUTOLABEL_DATA \
+        --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v4 --views MISSING_VIEW/full/labels.jsonl \
+        --out $HF_LEROBOT_HOME/vl/dense_rena_mv
     # a Pantheon set's boxes, one image each (the one-camera human sets)
     uv run scripts/prepare_dense_data.py single --set openaoe --dense DENSE --items ITEMS --videos ~/vl-data \
         --out $HF_LEROBOT_HOME/vl/dense_openaoe
@@ -21,12 +25,14 @@ A Pantheon set holds out one episode in twenty whole into OUT/val, by crc32 of i
 so the dense and the subtask sets hold out the same episodes.
 """
 
+import collections
 from concurrent.futures import ProcessPoolExecutor
 import json
 import pathlib
 import re
 import zlib
 
+from autolabel_prompts import CAMS
 from autolabel_prompts import Mix
 from autolabel_prompts import loc_box
 import av
@@ -34,6 +40,7 @@ import numpy as np
 from PIL import Image
 from prepare_argus_data import camera_slots
 from prepare_argus_data import up_one
+from prepare_rena_inventory import ViewLabels
 from prepare_rena_inventory import source_key
 import tqdm
 import tyro
@@ -42,6 +49,9 @@ from openpi.policies import rena_policy
 
 # The Pantheon cameras by slot, as a multi-view target names them.
 VIEWS = {"Scene": "base_0_rgb", "Right wrist": "right_wrist_0_rgb", "Left wrist": "left_wrist_0_rgb"}
+# The rena cameras' names in a multi-view target by camera (autolabel_prompts.CAMS), and their slots.
+RENA_SLOTS = {cam: slot for slot, cam in rena_policy.CAMERAS.items()}
+RENA_VIEWS = {name: RENA_SLOTS[cam] for name, cam in CAMS}
 # The grounding tasks' held-out sets: rena_<name>_toronto and rena_<name>_holdout.
 TASK_SETS = {"swap": "swap", "overlay": "overlay", "detect": "mvdetect"}
 
@@ -80,6 +90,17 @@ def save(image: Image.Image, out: pathlib.Path, name: str, max_side: int) -> tup
     return f"images/{name}", image.size
 
 
+def save_frames(
+    key: str, videos: dict, times: list[float], out: pathlib.Path, max_side: int
+) -> dict[tuple[str, float], tuple[str, tuple[int, int]]]:
+    """Every camera's frame at each time, saved: (camera, t) -> (path, size)."""
+    return {
+        (cam, t): save(im, out, f"{stem(key)}_{cam}_{t:.1f}.jpg", max_side)
+        for cam in videos
+        for t, im in frames_at(videos[cam], times).items()
+    }
+
+
 def single_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list[dict]:
     """One image per boxed (t, camera, name) of an episode: "detect <name>" and its box."""
     key, videos, boxes, out, max_side = args
@@ -113,11 +134,7 @@ def multiview_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list
     shown left out of the loss (rena_policy.views)."""
     key, videos, rows, out, max_side = args
     slots = camera_slots(list(videos))
-    times = sorted({r["t"] for r in rows})
-    saved = {}  # (camera, t) -> (path, size)
-    for cam in slots:
-        for t, im in frames_at(videos[cam], times).items():
-            saved[(cam, t)] = save(im, out, f"{stem(key)}_{cam}_{t:.1f}.jpg", max_side)
+    saved = save_frames(key, {cam: videos[cam] for cam in slots}, sorted({r["t"] for r in rows}), out, max_side)
     samples = []
     for r in rows:
         shown = [c for c in slots if c not in r["suspect"] and (c, r["t"]) in saved]
@@ -140,6 +157,65 @@ def multiview_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list
             }
         )
     return samples
+
+
+def rena_moments(
+    key: str, boxes: list[dict], multiview: dict[tuple[str, float, str], dict], labels: ViewLabels
+) -> tuple[list[dict], dict[str, int]]:
+    """Each (t, name) the detectors boxed in the episode, as {"t", "name", "boxes": {camera: box}, "absent": [camera]}:
+    a name boxed on one camera keeps its box, one boxed on several only those the cameras agree on with no look-alike
+    in the episode (argus_track/dense/multiview/final), the others left unknown, as a box that may be of another copy
+    costs more than one left out; then the labels' boxes and absent cameras (ViewLabels). A moment the labels drop or
+    that keeps no box is left out. Also how many of the kept moments' boxed cameras were left unknown ("doubtful"), and
+    how many moments were left out."""
+    by_moment = collections.defaultdict(dict)
+    for b in boxes:
+        by_moment[(b["t"], b["name"])][b["cam"]] = b["box"]
+    counts = dict.fromkeys(("doubtful", "dropped", "no box"), 0)
+    moments = []
+    for (t, name), found in sorted(by_moment.items()):
+        if labels.dropped(key, name):
+            counts["dropped"] += 1
+            continue
+        row = multiview.get((key, t, name))
+        agree = () if row is None or row["lookalike"] else row["agree"]
+        trusted = found if len(found) == 1 else {cam: found[cam] for cam in agree}
+        kept, absent = labels.join(key, t, name, trusted)
+        if not kept:
+            counts["no box"] += 1
+            continue
+        counts["doubtful"] += len(found.keys() - kept.keys() - set(absent))
+        moments.append({"t": t, "name": name, "boxes": kept, "absent": sorted(absent)})
+    return moments, counts
+
+
+def rena_mv_sample(key: str, moment: dict, saved: dict[tuple[str, float], tuple[str, tuple[int, int]]]) -> dict | None:
+    """A moment as the robot frames' detect task asks it: every camera in its slot, "detect <name>", and each camera's
+    view of it (rena_policy.views); None where a camera's frame is missing."""
+    t = moment["t"]
+    if any((cam, t) not in saved for cam in RENA_SLOTS):
+        return None
+    boxes = {RENA_SLOTS[cam]: box for cam, box in moment["boxes"].items()}
+    absent = [RENA_SLOTS[cam] for cam in moment["absent"]]
+    sizes = {slot: saved[(cam, t)][1] for cam, slot in RENA_SLOTS.items()}
+    return {
+        "images": {slot: saved[(cam, t)][0] for cam, slot in RENA_SLOTS.items()},
+        "prompt": f"detect {moment['name']}",
+        "target": rena_policy.views(boxes, sizes, RENA_VIEWS.items(), absent=absent),
+        "name": moment["name"],
+        "boxes": boxes,
+        "absent": absent,
+        "views": RENA_VIEWS,
+        "episode": key,
+        "t": t,
+    }
+
+
+def rena_mv_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list[dict]:
+    """One sample per moment of an episode (rena_mv_sample)."""
+    key, videos, moments, out, max_side = args
+    saved = save_frames(key, {cam: videos[cam] for cam in RENA_SLOTS}, sorted({m["t"] for m in moments}), out, max_side)
+    return [s for m in moments if (s := rena_mv_sample(key, m, saved)) is not None]
 
 
 def task_job(args: tuple[int, dict, list[tuple[int, dict]], float, pathlib.Path, int]) -> list[dict]:
@@ -220,6 +296,44 @@ def rena(
         if episode.get(source_key(key)) in train and (dense / "boxes/rena" / f"{stem(key)}.json").exists()
     ]
     write(out, [s for samples in run(single_job, jobs, workers) for s in samples])
+
+
+def rena_mv(
+    dense: pathlib.Path,
+    items: pathlib.Path,
+    videos: pathlib.Path,
+    dataset: pathlib.Path,
+    views: pathlib.Path,
+    out: pathlib.Path,
+    max_side: int = 448,
+    workers: int = 22,
+) -> None:
+    """vl/dense_rena_mv: every boxed (t, name) of our episodes in rena_split's train part (no holdout, no Toronto),
+    every camera in its slot, answered as the robot frames' detect task answers (rena_moments)."""
+    from openpi.training import config
+
+    records = dataset / "meta/autolabel.jsonl"
+    train = config.rena_split(records, config.TORONTO)["train"]
+    episode = {(r := json.loads(line))["source_key"]: r["episode_index"] for line in records.read_text().splitlines()}
+    rows = [json.loads(line) for line in (dense / "multiview/final/rena.jsonl").read_text().splitlines()]
+    multiview = {(r["key"], r["t"], r["name"]): r for r in rows}
+    labels = ViewLabels([json.loads(line) for line in views.read_text().splitlines() if line])
+    counts = collections.Counter()
+    jobs = []
+    for key, vids in sorted(items_of(items, "rena", videos).items()):
+        path = dense / "boxes/rena" / f"{stem(key)}.json"
+        if episode.get(source_key(key)) not in train or not path.exists():
+            continue
+        moments, c = rena_moments(key, boxed(path), multiview, labels)
+        counts.update(c)
+        if moments:
+            jobs.append((key, vids, moments, out, max_side))
+    print(
+        f"{counts['doubtful']} doubtful cameras left unknown; {counts['dropped']} moments dropped by the labels, "
+        f"{counts['no box']} left with no box"
+    )
+    (out / "images").mkdir(parents=True, exist_ok=True)
+    write(out, [s for samples in run(rena_mv_job, jobs, workers) for s in samples])
 
 
 def single(
@@ -327,4 +441,6 @@ def tasks(
 
 
 if __name__ == "__main__":
-    tyro.extras.subcommand_cli_from_dict({"rena": rena, "single": single, "multiview": multiview, "tasks": tasks})
+    tyro.extras.subcommand_cli_from_dict(
+        {"rena": rena, "rena_mv": rena_mv, "single": single, "multiview": multiview, "tasks": tasks}
+    )

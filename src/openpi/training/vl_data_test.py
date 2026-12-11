@@ -183,3 +183,22 @@ def test_a_set_asks_its_named_and_boxed_samples_as_overlays_at_its_overlay_share
     assert always[0]["annotation"] == "<loc0512><loc0256><loc0704><loc0512> red mug"
     asked = sum(half[0]["prompt"] == "detect the outlined object" for _ in range(200))
     assert 70 < asked < 130
+
+
+def test_a_multi_view_sample_writes_its_absent_cameras_as_none_in_its_target_and_its_overlays(tmp_path):
+    (tmp_path / "images").mkdir()
+    slots = ("base_0_rgb", "left_wrist_0_rgb", "right_wrist_0_rgb")
+    for slot in slots:
+        Image.fromarray(np.zeros((480, 640, 3), np.uint8)).save(tmp_path / "images" / f"{slot}.jpg")
+    sample = {
+        "images": {slot: f"images/{slot}.jpg" for slot in slots},
+        "prompt": "detect red mug",
+        "target": "Right: <loc0512><loc0256><loc0704><loc0512> Left: none Wrist:⟦ none⟧",
+        "name": "red mug",
+        "boxes": {"base_0_rgb": [0.25, 0.5, 0.5, 0.75]},
+        "absent": ["right_wrist_0_rgb"],
+        "views": {"Right": "base_0_rgb", "Left": "right_wrist_0_rgb", "Wrist": "left_wrist_0_rgb"},
+    }
+    (tmp_path / "samples.jsonl").write_text(json.dumps(sample) + "\n")
+    assert vl_data.VLDataset(tmp_path)[0]["annotation"] == sample["target"]
+    assert vl_data.VLDataset(tmp_path, overlay=1.0)[0]["annotation"] == f"{sample['target']}; red mug"
