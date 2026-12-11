@@ -218,6 +218,13 @@ def _inventory(labels):
         # the pick target under another name: its box is the target's
         {"frame": 0, "name": "lamb toy", "boxes": {"image_0": [0.25, 0.25, 0.5, 0.5], "image_2": [0.3, 0.3, 0.4, 0.4]}},
         {"frame": 50, "graspable": True} | ball,
+        # the pick target under its own name, on cameras its track does not box
+        {
+            "frame": 100,
+            "name": "White Plush Lamb Toy",
+            "boxes": {"image_0": [0.5, 0.5, 0.6, 0.6], "image_2": [0.5, 0.5, 0.6, 0.6]},
+            "graspable": True,
+        },
     ]
     moments[1]["graspable"], moments[2]["graspable"] = False, True
     labels.with_name("inventory.jsonl").write_text(json.dumps({"episode_index": 3, "moments": moments}) + "\n")
@@ -238,22 +245,35 @@ def _tasked(labels, tasks, frames, seed=0):
     return {f: prompter({"episode_index": 3, "frame_index": f, "prompt": "task"}) for f in frames}
 
 
-def test_swap_asks_early_in_the_pick_for_another_graspable_object_near_an_inventory_moment(tmp_path):
+def test_swap_asks_anywhere_in_the_pick_for_another_graspable_object_near_an_inventory_moment(tmp_path):
     pytest.importorskip("autolabel_prompts")
     labels = _held_labels(tmp_path)
     _inventory(labels)
     for seed in range(10):
-        out = _tasked(labels, {"swap": 1.0}, (3, 10, 30), seed)
-        assert {k: out[3][k] for k in ("prompt", "annotation", "target_boxes", "language_only", "drop_state")} == {
-            "prompt": "pick red ball",
-            "annotation": f"{BALL_RIGHT} {BALL_LEFT} Wrist: none",
-            "target_boxes": {},
-            "language_only": True,
-            "drop_state": True,
-        }
-        # not near a moment (frame 10), past 40% of the pick (frame 30)
+        # at the pick's start, and late in it (frame 53 of a pick done at 60)
+        out = _tasked(labels, {"swap": 1.0}, (3, 10, 53), seed)
+        for frame in (3, 53):
+            assert {
+                k: out[frame][k] for k in ("prompt", "annotation", "target_boxes", "language_only", "drop_state")
+            } == {
+                "prompt": "pick red ball",
+                "annotation": f"{BALL_RIGHT} {BALL_LEFT} Wrist: none",
+                "target_boxes": {},
+                "language_only": True,
+                "drop_state": True,
+            }
+        # not near a moment
         assert not out[10].get("language_only")
-        assert not out[30].get("language_only")
+
+
+def test_swap_never_asks_for_the_episodes_own_object_whatever_camera_sees_it(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    _inventory(labels)
+    for seed in range(10):
+        # frame 100 is near the pick target's moment alone, under the name its skills give it: detect asks for it
+        assert not _tasked(labels, {"swap": 1.0}, (100,), seed)[100].get("language_only")
+        assert _tasked(labels, {"detect": 1.0}, (100,), seed)[100]["prompt"] == "detect White Plush Lamb Toy"
 
 
 def test_detect_asks_for_an_object_near_an_inventory_moment_and_targets_its_box_on_each_camera(tmp_path):
@@ -317,7 +337,7 @@ def test_frames_no_task_fits_keep_the_prompt_they_had_without_tasks(tmp_path):
     pytest.importorskip("autolabel_prompts")
     labels = _held_labels(tmp_path)
     _inventory(labels)
-    frames = range(10, 60, 3)
+    frames = range(10, 44, 3)
     assert _tasked(labels, {"swap": 1.0}, frames) == _tasked(labels, {}, frames)
     labels.with_name("inventory.jsonl").unlink()
     with pytest.raises(FileNotFoundError, match="inventory.jsonl"):
@@ -348,20 +368,21 @@ def test_each_task_is_drawn_with_its_share_as_its_chance_on_the_frames_it_fits(t
     rates = _task_rates(labels, tasks, 3)
     assert rates.keys() == {"overlay", "swap", "detect", "none"}
     assert all(abs(rates[k] - p) <= 0.04 for k, p in (tasks | {"none": 0.1}).items()), rates
-    # late in the pick swap does not fit: the others keep their chance
-    rates = _task_rates(labels, tasks, 53)
+    # near the pick target alone swap does not fit: the others keep their chance
+    rates = _task_rates(labels, tasks, 100)
     assert rates.keys() == {"overlay", "detect", "none"}
     assert all(abs(rates[k] - p) <= 0.04 for k, p in {"overlay": 0.2, "detect": 0.4, "none": 0.4}.items()), rates
 
 
+@pytest.mark.parametrize("task", ["swap", "detect"])
 @pytest.mark.parametrize(("weight", "rate"), [(1.0, 0.2), (2.5, 0.5), (10.0, 0.8)])
-def test_detect_asks_about_a_frame_as_often_as_its_moments_weigh_up_to_the_cap(tmp_path, weight, rate):
+def test_swap_and_detect_ask_about_a_frame_as_often_as_its_moments_weigh_up_to_the_cap(tmp_path, task, weight, rate):
     pytest.importorskip("autolabel_prompts")
     labels = _held_labels(tmp_path)
     _inventory(labels)
     # frame 53 is near the ball's moment at 50 alone; a weight of 10 is capped at 4
     _weigh(labels, {"red ball": weight})
-    assert abs(_task_rates(labels, {"detect": 0.2}, 53)["detect"] - rate) <= 0.04
+    assert abs(_task_rates(labels, {task: 0.2}, 53)[task] - rate) <= 0.04
 
 
 def test_tasks_that_cannot_be_built_are_refused():

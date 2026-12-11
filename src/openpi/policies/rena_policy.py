@@ -242,8 +242,8 @@ class AutolabelPrompt(transforms.DataTransformFn):
     seed: int | None = None
     annotate: bool = False
     state_in_prompt: bool = False
-    # Each grounding task's (TASKS) chance on a frame it fits, detect's scaled by the frame's category weight (_task);
-    # a frame no task is drawn for, or a stage-only one, keeps its prompt. Needs annotate.
+    # Each grounding task's (TASKS) chance on a frame it fits, swap's and detect's scaled by the frame's category weight
+    # (_task); a frame no task is drawn for, or a stage-only one, keeps its prompt. Needs annotate.
     tasks: Mapping[str, float] = dataclasses.field(default_factory=dict)
     # Of the frames a pick-and-place recording holds its object on (pick done, place not), the share prompted with the
     # pick skill, as a robot asked to pick is until it stops, that train the stage head alone: picked_placing.
@@ -332,15 +332,17 @@ class AutolabelPrompt(transforms.DataTransformFn):
 
     def _task(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
         """The frame as the grounding task drawn for it: a language target alone, with the state left out of the
-        prompt; {} where none is drawn. Each task that fits the frame is drawn with its share as its chance, detect's
-        times the mean weight of the inventory moments near the frame (at most FRAME_WEIGHT_CAP), so frames of rare
-        objects are asked about more often; chances that add up to more than 1 are scaled down to 1."""
+        prompt; {} where none is drawn. Each task that fits the frame is drawn with its share as its chance, swap's and
+        detect's times the mean weight of the inventory moments near the frame (at most FRAME_WEIGHT_CAP), so frames of
+        rare objects are asked about more often; chances that add up to more than 1 are scaled down to 1."""
         moments = self._inventory.get(rec["episode_index"], [])
         built = {name: TASKS[name](rec, moments, frame, rng, self.mix) for name, share in self.tasks.items() if share}
         near = _near(moments, frame)
         scale = min(FRAME_WEIGHT_CAP, np.mean([m.get("weight", 1.0) for m in near])) if near else 1.0
         chances = {
-            name: self.tasks[name] * (scale if name == "detect" else 1.0) for name, task in built.items() if task
+            name: self.tasks[name] * (scale if name in ("swap", "detect") else 1.0)
+            for name, task in built.items()
+            if task
         }
         draw = rng.random() * max(1.0, sum(chances.values()))
         for name, chance in chances.items():
@@ -374,10 +376,9 @@ class AutolabelPrompt(transforms.DataTransformFn):
 
 # Frames either side of an inventory moment (0.5 fps) whose boxes still stand for where its object is.
 NEAR_MOMENT = 6
-# The most a frame's inventory moments' mean weight (scripts/prepare_rena_inventory.py) scales its detect share by.
+# The most a frame's inventory moments' mean weight (scripts/prepare_rena_inventory.py) scales its swap and detect
+# shares by.
 FRAME_WEIGHT_CAP = 4.0
-# A swap target is asked for only this early in the pick, before the gripper closes in on the pick object.
-SWAP_BEFORE = 0.4
 
 
 def _near(moments: list[dict], frame: int) -> list[dict]:
@@ -431,21 +432,20 @@ def overlay_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Gene
 
 
 def swap_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generator, mix: "Mix") -> dict:
-    """Early in the pick, near an inventory moment, the pick skill's prompt for another graspable object there, drawn
-    by weight, and every camera's view of it (views) as the target, as a robot asked for the other object would have to
-    find it; {} elsewhere, and where the other object's box overlaps the pick target's on a camera (IoU over a half: the
-    same object named otherwise)."""
+    """Near an inventory moment, the pick skill's prompt for a graspable object there other than the episode's own,
+    drawn by weight, and every camera's view of it (views) as the target, as a robot asked for the other object would
+    have to find it; {} elsewhere. The episode's own object is the one its skills name, and on a camera where the pick
+    target is boxed at the frame, any box over it (IoU over a half: the same object named otherwise)."""
     from autolabel_prompts import skill_text
 
+    own = {sk["object"].lower() for sk in rec["skills"]}
     pick = next((sk for sk in rec["skills"] if sk["name"] == "pick"), None)
-    if pick is None or not pick["start"] <= frame < pick["start"] + SWAP_BEFORE * (pick["done"] - pick["start"]):
-        return {}
-    target = skill_boxes(pick, frame)
+    target = skill_boxes(pick, frame) if pick is not None else {}
     others = [
         m
         for m in _near(moments, frame)
         if m["graspable"]
-        and m["name"].lower() != pick["object"].lower()
+        and m["name"].lower() not in own
         and all(_iou(m["boxes"][c], target[c]) <= 0.5 for c in m["boxes"].keys() & target.keys())
     ]
     if not others:

@@ -2,10 +2,10 @@
 draws them (evenly over the frames of the config's episodes) and prompted by its rena_policy.AutolabelPrompt, each
 counted as actions only (no language target), actions with an annotation, stage only (pick_when_holding), or one of
 the grounding tasks; the shares of all training samples, the VL share included. With --tune, each task's eligibility
-(the share of frames it fits, drawn alone, detect's frames each counted by its category weight scale) and the task
-shares that would hit the given targets of all samples.
+(the share of frames it fits, drawn alone, swap's and detect's frames each counted by its category weight scale) and
+the task shares that would hit the given targets of all samples.
 
-    uv run scripts/rena_prompt_shares.py --config pi05_rena_tor_cotrain_grounding --tune overlay 0.03 swap 0.02 detect 0.02
+    uv run scripts/rena_prompt_shares.py --config pi05_rena_tor_cotrain_grounding --tune overlay 0.03 swap 0.02 detect 0.01
 """
 
 import collections
@@ -57,7 +57,7 @@ def main(config: str, frames: int = 20000, seed: int = 0, tune: dict[str, float]
         print(f"  {k:13s} {v:7.2%} of robot frames  {robot * v:7.2%} of all samples")
     if tune:
         tuned = {}
-        # a share small enough that no frame's detect scale lifts its chance past 1, which would hide the scale
+        # a share small enough that no frame's weight scale lifts its chance past 1, which would hide the scale
         probe = 1 / rena_policy.FRAME_WEIGHT_CAP
         for task, target in tune.items():
             fits = shares(dataclasses.replace(prompter, tasks={task: probe}), drawn).get(task, 0.0) / probe
