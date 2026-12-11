@@ -1,6 +1,7 @@
 import functools
 import logging
 import os
+import re
 
 import jax
 import numpy as np
@@ -153,10 +154,16 @@ def ki_fast_ids(ids: np.ndarray) -> np.ndarray:
     return LOC_TOKENS_START - 1 - np.asarray(ids)
 
 
+# An annotation's span between these is seen by the target tokens after it but not trained on: what a label leaves
+# unknown ("Left:⟦ none⟧", a camera no one checked), written where the target's format needs a value.
+NO_LOSS_START, NO_LOSS_END = "⟦", "⟧"
+
+
 class KITargetTokenizer:
     """Knowledge insulation's targets for the backbone after the prompt: the annotation text ending in a newline, where
     annotation decoding stops, then the action chunk's tokens from the universal FAST tokenizer, mapped to PaliGemma
-    ids just below <loc0000>, and the end of sequence."""
+    ids just below <loc0000>, and the end of sequence. The annotation's NO_LOSS_START ... NO_LOSS_END spans are
+    tokenized without the markers and left out of the loss mask."""
 
     def __init__(self, max_len: int, fast_tokenizer_path: str = "physical-intelligence/fast"):
         self._max_len = max_len
@@ -170,18 +177,32 @@ class KITargetTokenizer:
     def _fast_tokenizer(self):
         return AutoProcessor.from_pretrained(self._fast_tokenizer_path, trust_remote_code=True)
 
-    def tokenize(self, annotation: str | None, actions: np.ndarray | None) -> tuple[np.ndarray, np.ndarray]:
-        """Target tokens [max_len] and their mask."""
+    def tokenize(self, annotation: str | None, actions: np.ndarray | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Target tokens [max_len], their mask, and the mask of those trained on."""
+        tokens, trained = [], []
         # an empty annotation with no actions after it has nothing to teach, not even where it ends
-        no_text = annotation is None or (not annotation and actions is None)
-        tokens = [] if no_text else [*self._tokenizer.encode(annotation), self.end_of_annotation]
+        if not (annotation is None or (not annotation and actions is None)):
+            # pieces alternate outside and inside the spans; a span must start and end where the whole text's tokens
+            # do, as " none" after "Left:" does
+            for i, piece in enumerate(re.split(f"[{NO_LOSS_START}{NO_LOSS_END}]", annotation)):
+                ids = self._tokenizer.encode(piece)
+                tokens += ids
+                trained += [i % 2 == 0] * len(ids)
+            tokens.append(self.end_of_annotation)
+            trained.append(True)
         if actions is not None:
-            tokens += [*self.fast_ids(actions).tolist(), self._tokenizer.eos_id()]
+            fast = [*self.fast_ids(actions).tolist(), self._tokenizer.eos_id()]
+            tokens += fast
+            trained += [True] * len(fast)
         if len(tokens) > self._max_len:
             logging.warning(f"Target length ({len(tokens)}) exceeds max_target_len ({self._max_len}), truncating.")
-            tokens = tokens[: self._max_len]
+            tokens, trained = tokens[: self._max_len], trained[: self._max_len]
         pad = self._max_len - len(tokens)
-        return np.asarray(tokens + [0] * pad), np.arange(self._max_len) < len(tokens)
+        return (
+            np.asarray(tokens + [0] * pad),
+            np.arange(self._max_len) < len(tokens),
+            np.asarray(trained + [False] * pad),
+        )
 
     def fast_ids(self, actions: np.ndarray) -> np.ndarray:
         """An action chunk [horizon, dim] as PaliGemma ids."""

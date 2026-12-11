@@ -60,22 +60,47 @@ def test_ki_targets_are_the_annotation_then_fast_tokens():
     tokenizer = _tokenizer.KITargetTokenizer(max_len=128)
     sentencepiece = tokenizer._tokenizer  # noqa: SLF001
     actions = np.zeros((50, 7))
-    tokens, mask = tokenizer.tokenize("pick toy at Right: <loc0001><loc0002><loc0003><loc0004>", actions)
+    text = "pick toy at Right: <loc0001><loc0002><loc0003><loc0004>"
+    tokens, mask, loss_mask = tokenizer.tokenize(text, actions)
     n_text = int(np.argmax(tokens == tokenizer.end_of_annotation)) + 1
+    assert tokens[:n_text].tolist() == [*sentencepiece.encode(text), tokenizer.end_of_annotation]
     n = int(mask.sum())
     assert tokens[n_text - 5 : n_text - 1].tolist() == [256_001, 256_002, 256_003, 256_004]
     assert sentencepiece.decode(tokens[: n_text - 5].tolist()) == "pick toy at Right: "
     assert (tokens[n_text : n - 1] == tokenizer.fast_ids(actions)).all()
     assert tokens[n - 1] == sentencepiece.eos_id()
-    only_text, text_mask = tokenizer.tokenize("pick toy", None)
+    assert (loss_mask == mask).all()
+    only_text, text_mask, _ = tokenizer.tokenize("pick toy", None)
     assert sentencepiece.decode(only_text[: text_mask.sum()].tolist()) == "pick toy\n"
 
 
 def test_an_empty_annotation_is_a_target_only_before_fast_tokens():
     tokenizer = _tokenizer.KITargetTokenizer(max_len=128)
-    _, mask = tokenizer.tokenize("", None)
+    _, mask, loss_mask = tokenizer.tokenize("", None)
     assert not mask.any()
+    assert not loss_mask.any()
     actions = np.zeros((50, 7))
-    tokens, mask = tokenizer.tokenize("", actions)
+    tokens, mask, _ = tokenizer.tokenize("", actions)
     assert tokens[0] == tokenizer.end_of_annotation
     assert (tokens[1 : int(mask.sum()) - 1] == tokenizer.fast_ids(actions)).all()
+
+
+def test_a_no_loss_span_is_seen_as_the_unmarked_text_but_not_trained_on():
+    tokenizer = _tokenizer.KITargetTokenizer(max_len=32)
+    sentencepiece = tokenizer._tokenizer  # noqa: SLF001
+    box = "<loc0001><loc0002><loc0003><loc0004>"
+    tokens, mask, loss_mask = tokenizer.tokenize(f"Right: {box} Left:⟦ none⟧ Wrist: {box}", None)
+    plain, plain_mask, _ = tokenizer.tokenize(f"Right: {box} Left: none Wrist: {box}", None)
+    assert (tokens == plain).all()
+    assert (mask == plain_mask).all()
+    assert [sentencepiece.id_to_piece(int(t)) for t in tokens[mask & ~loss_mask]] == ["▁none"]
+    assert loss_mask[int(mask.sum()) - 1]
+
+
+def test_truncation_cuts_the_loss_mask_with_the_tokens():
+    tokenizer = _tokenizer.KITargetTokenizer(max_len=3)
+    tokens, mask, loss_mask = tokenizer.tokenize("Left:⟦ none⟧ Wrist:", None)
+    sentencepiece = tokenizer._tokenizer  # noqa: SLF001
+    assert [sentencepiece.id_to_piece(int(t)) for t in tokens] == ["Left", ":", "▁none"]
+    assert mask.tolist() == [True, True, True]
+    assert loss_mask.tolist() == [True, True, False]

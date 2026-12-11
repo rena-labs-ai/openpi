@@ -295,8 +295,8 @@ class TokenizeKITargets(DataTransformFn):
             return data
         if annotation is not None and not isinstance(annotation, str):
             annotation = annotation.item()
-        tokens, mask = self.tokenizer.tokenize(annotation, actions)
-        return {**data, "target_tokens": tokens, "target_mask": mask}
+        tokens, mask, loss_mask = self.tokenizer.tokenize(annotation, actions)
+        return {**data, "target_tokens": tokens, "target_mask": mask, "target_loss_mask": loss_mask}
 
 
 @dataclasses.dataclass(frozen=True)
