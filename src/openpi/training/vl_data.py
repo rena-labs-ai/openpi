@@ -61,8 +61,9 @@ def overlay(
     for the slot of a sample of one image) asked the other way round, as the robot frames' overlay task is: a jittered
     copy of the box outlined on its image (on one or two of a sample's several), OVERLAY_PROMPT, and as the target the
     clean box then the name, "<loc..>x4 <name>", or for several images each of the sample's views ({camera name:
-    slot}, written in rena_policy.VIEW_ORDER, an unboxed one left out of the loss: rena_policy.views) then the name,
-    "Scene: <loc..>x4 Right wrist:⟦ none⟧ Left wrist: <loc..>x4; <name>"; None for any other sample."""
+    slot}, written in rena_policy.VIEW_ORDER, one in its "absent" slots as none and any other unboxed one left out of
+    the loss: rena_policy.views) then the name, "Scene: <loc..>x4 Right wrist:⟦ none⟧ Left wrist: <loc..>x4; <name>";
+    None for any other sample."""
     from autolabel_prompts import Mix
     from autolabel_prompts import loc_box
 
@@ -73,7 +74,8 @@ def overlay(
     shown = images | {slot: rena_policy.draw_box(images[slot], rena_policy.jitter(boxes[slot], rng)) for slot in drawn}
     sizes = {slot: (image.shape[1], image.shape[0]) for slot, image in images.items()}
     if "views" in sample:
-        target = f"{rena_policy.views(boxes, sizes, sample['views'].items())}; {sample['name']}"
+        views = rena_policy.views(boxes, sizes, sample["views"].items(), absent=sample.get("absent", ()))
+        target = f"{views}; {sample['name']}"
     else:
         ((slot, box),) = boxes.items()
         target = f"{loc_box(box, sizes[slot], Mix.input_px)} {sample['name']}"
@@ -106,7 +108,7 @@ class VLDataset(torch.utils.data.Dataset):
         target = rena_policy.arms_in_order(sample["target"])
         if "views" in sample:
             sizes = {slot: (image.shape[1], image.shape[0]) for slot, image in images.items()}
-            target = rena_policy.views(sample["boxes"], sizes, sample["views"].items())
+            target = rena_policy.views(sample["boxes"], sizes, sample["views"].items(), absent=sample.get("absent", ()))
         return {"image": images, "prompt": sample["prompt"], "annotation": target}
 
 
