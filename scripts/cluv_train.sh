@@ -12,11 +12,24 @@
 set -euo pipefail
 config=$1 exp=$2
 shift 2
+# Run the commit cluv submitted (GIT_COMMIT), from its own worktree: the shared clone follows whichever branch the
+# latest launch checked out, which a later chunk or requeue of this job would otherwise run.
+if [ -n "${GIT_COMMIT:-}" ]; then
+    clone=$PWD
+    pinned=$SCRATCH/repos/openpi-commits/$GIT_COMMIT
+    mkdir -p "${pinned%/*}"
+    flock "$clone/.git/cluv-pin.lock" bash -c \
+        '[ -d "$2" ] || git -C "$1" worktree add -q --detach "$2" "$3"' _ "$clone" "$pinned" "$GIT_COMMIT"
+    cd "$pinned"
+    export UV_PROJECT_ENVIRONMENT=$clone/.venv
+    echo "running $GIT_COMMIT from $pinned"
+fi
 data=$SCRATCH/rena-data
 ckpt=$SCRATCH/openpi-checkpoints
 export HF_LEROBOT_HOME=$data/lerobot_home OPENPI_DATA_HOME=$data/openpi_cache HF_HOME=$data/hf_cache
-# the prompt sampler and task grammar the rena configs train with, pinned in deps/ (scripts/bump_rena_dep.sh)
-export PYTHONPATH=$PWD/third_party/autolabel-prompts/src:$PWD/third_party/rena-task-grammar/src
+# this checkout's openpi ahead of the venv's editable install, which points at the clone, and the prompt sampler and
+# task grammar the rena configs train with, pinned in deps/ (scripts/bump_rena_dep.sh)
+export PYTHONPATH=$PWD/src:$PWD/packages/openpi-client/src:$PWD/third_party/autolabel-prompts/src:$PWD/third_party/rena-task-grammar/src
 export XLA_PYTHON_CLIENT_MEM_FRACTION=0.9 PYTHONUNBUFFERED=1
 module load ffmpeg 2>/dev/null || true # the video decoder's libraries, on the DRAC clusters
 py=(uv run --no-sync python)

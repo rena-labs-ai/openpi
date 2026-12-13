@@ -1,7 +1,9 @@
 from collections.abc import Iterator, Sequence
+import json
 import logging
 import multiprocessing
 import os
+import pathlib
 import typing
 from typing import Literal, Protocol, SupportsIndex, TypeVar
 
@@ -128,10 +130,38 @@ class FakeDataset(Dataset):
         return self._num_samples
 
 
+class TaskBalancedDataset(Dataset):
+    """The episodes' frames drawn task by task: each index a task by its weight, then one of its frames evenly, fixed
+    per index and seed as the loader's shuffling expects (FineART's task-balanced sampling, arXiv 2609.36416 A.1)."""
+
+    def __init__(self, dataset: Dataset, frame_episodes: np.ndarray, tasks: dict[str, dict], seed: int):
+        self._dataset, self._seed = dataset, seed
+        if missing := set(frame_episodes.tolist()) - {e for t in tasks.values() for e in t["episodes"]}:
+            raise ValueError(f"{len(missing)} episodes have no task weight, e.g. {sorted(missing)[:5]}")
+        frames = [np.flatnonzero(np.isin(frame_episodes, t["episodes"])) for t in tasks.values()]
+        weights = np.array([t["weight"] for t in tasks.values()])
+        kept = [i for i, f in enumerate(frames) if len(f)]
+        self._frames = [frames[i] for i in kept]
+        self._p = weights[kept] / weights[kept].sum()
+
+    def __len__(self) -> int:
+        return len(self._dataset)
+
+    def __getitem__(self, index: SupportsIndex) -> dict:
+        # apart from vl_data.MixedDataset's (seed, index) stream, whose first draw decides which indices reach here
+        rng = np.random.default_rng((self._seed, 1, index.__index__()))
+        frames = self._frames[rng.choice(len(self._frames), p=self._p)]
+        return self._dataset[int(frames[rng.integers(len(frames))])]
+
+
 def create_torch_dataset(
-    data_config: _config.DataConfig, action_horizon: int, model_config: _model.BaseModelConfig
+    data_config: _config.DataConfig,
+    action_horizon: int,
+    model_config: _model.BaseModelConfig,
+    *,
+    balance_seed: int | None = None,
 ) -> Dataset:
-    """Create a dataset for training."""
+    """Create a dataset for training; with balance_seed, its frames drawn by data_config.task_weights."""
     repo_id = data_config.repo_id
     if repo_id is None:
         raise ValueError("Repo ID is not set. Cannot create dataset.")
@@ -158,10 +188,13 @@ def create_torch_dataset(
     # Filter to specific episodes using Subset. We avoid LeRobotDataset's episodes
     # param due to a bug in lerobot 0.1.0 (episode_data_index is dense but
     # __getitem__ indexes by original episode_index).
+    frame_episodes = np.asarray(dataset.hf_dataset.with_format("numpy")["episode_index"])
     if data_config.episodes is not None:
-        frame_episodes = np.asarray(dataset.hf_dataset.with_format("numpy")["episode_index"])
-        indices = np.flatnonzero(np.isin(frame_episodes, list(data_config.episodes))).tolist()
-        dataset = torch.utils.data.Subset(dataset, indices)
+        indices = np.flatnonzero(np.isin(frame_episodes, list(data_config.episodes)))
+        dataset, frame_episodes = torch.utils.data.Subset(dataset, indices.tolist()), frame_episodes[indices]
+    if balance_seed is not None and data_config.task_weights is not None:
+        tasks = json.loads((pathlib.Path(_config.__file__).parent / data_config.task_weights).read_text())
+        dataset = TaskBalancedDataset(dataset, frame_episodes, tasks, balance_seed)
 
     if data_config.prompt_from_task:
         dataset = TransformedDataset(dataset, [_transforms.PromptFromLeRobotTask(dataset_meta.tasks)])
@@ -334,7 +367,7 @@ def create_torch_data_loader(
             execute in the main process.
         seed: The seed to use for shuffling the data.
     """
-    dataset = create_torch_dataset(data_config, action_horizon, model_config)
+    dataset = create_torch_dataset(data_config, action_horizon, model_config, balance_seed=seed)
     dataset = transform_dataset(dataset, data_config, skip_norm_stats=skip_norm_stats)
     if data_config.vl_datasets:
         dataset = _vl_data.MixedDataset(

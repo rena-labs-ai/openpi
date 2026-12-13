@@ -159,10 +159,11 @@ class Unnormalize(DataTransformFn):
         if self.norm_stats is None:
             return data
 
-        # Make sure that all the keys in the norm stats are present in the data.
+        # Make sure that all the keys in the norm stats are present in the data, apart from the prompt's state, which
+        # only the inputs carry.
         return apply_tree(
             data,
-            self.norm_stats,
+            {k: v for k, v in self.norm_stats.items() if k != "prompt_state"},
             self._unnormalize_quantile if self.use_quantiles else self._unnormalize,
             strict=True,
         )
@@ -268,9 +269,11 @@ class TokenizePrompt(DataTransformFn):
             raise ValueError("Prompt is required")
         # Set per sample by a training-only transform (rena_policy.AutolabelPrompt): leave the state out of the prompt.
         drop_state = bool(data.pop("drop_state", False))
+        # A state shown in the prompt apart from the one actions are relative to (rena_policy.AnchorOnCommand).
+        prompt_state = data.pop("prompt_state", None)
 
         if self.discrete_state_input:
-            if (state := data.get("state", None)) is None:
+            if (state := data.get("state", None) if prompt_state is None else prompt_state) is None:
                 raise ValueError("State is required.")
         else:
             state = None
