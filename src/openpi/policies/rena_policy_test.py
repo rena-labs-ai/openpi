@@ -1,4 +1,5 @@
 import json
+import threading
 
 import numpy as np
 import pytest
@@ -645,3 +646,65 @@ def test_a_tracked_box_names_policy_names_the_target_and_takes_later_wrist_boxes
     assert started == [{"image_0": [0.1, 0.1, 0.2, 0.2], "image_1": [0.4, 0.4, 0.6, 0.6]}]
     assert prompts == ["pick crushed soda can", "pick crushed soda can"]
     assert wrist_boxes == [[0.4, 0.4, 0.6, 0.6], [0.5, 0.5, 0.7, 0.7]]
+
+
+def _named_boxes(asked, *, gate=None):
+    def locate(images, command, what):
+        asked.append(command)
+        if gate is not None:
+            assert gate.wait(5)
+        return {"image_0": [0.1, 0.1, 0.2, 0.2], "image_1": [0.4, 0.4, 0.6, 0.6]}, "orange fox plush toy"
+
+    return locate
+
+
+class _Recording:
+    def __init__(self):
+        self.prompts, self.wrist = [], []
+
+    def infer(self, obs):
+        self.prompts.append(obs["prompt"])
+        self.wrist.append(obs["target_boxes"].get(rena_policy.WRIST_CAMERA))
+        return {"actions": np.zeros((2, 7))}
+
+
+def _pick(prompt="pick stuffed toys"):
+    images = {f"observation.images.{cam}": np.zeros((4, 4, 3), np.uint8) for cam in rena_policy.CAMERAS.values()}
+    return {**images, "observation.state": np.zeros(7, np.float32), "prompt": prompt}
+
+
+def test_a_robot_that_reconnects_with_the_same_prompt_continues_its_trial_without_asking_gemini_again():
+    asked, policy = [], _Recording()
+    boxes = rena_policy.StaticBoxes(policy, _named_boxes(asked), "image", wrist_first=True, named=True)
+    gave_up = boxes.for_connection("70.48.185.28")
+    gave_up.prepare(_pick())
+    retry = boxes.for_connection("70.48.185.28")
+    retry.infer(_pick())
+    retry.infer(_pick())
+    boxes.for_connection("50.21.71.48").infer(_pick())
+    assert asked == ["pick up the stuffed toys", "pick up the stuffed toys"]
+    assert policy.prompts == ["pick orange fox plush toy"] * 3
+    assert policy.wrist == [[0.4, 0.4, 0.6, 0.6], None, [0.4, 0.4, 0.6, 0.6]]
+
+
+def test_a_retry_waits_for_the_gemini_answer_in_flight_instead_of_asking_again():
+    asked, gate, policy = [], threading.Event(), _Recording()
+    boxes = rena_policy.StaticBoxes(policy, _named_boxes(asked, gate=gate), "image", named=True)
+    first = threading.Thread(target=boxes.for_connection("70.48.185.28").prepare, args=(_pick(),))
+    first.start()
+    retry = boxes.for_connection("70.48.185.28")
+    second = threading.Thread(target=retry.infer, args=(_pick(),))
+    second.start()
+    gate.set()
+    first.join(5)
+    second.join(5)
+    assert asked == ["pick up the stuffed toys"]
+    assert policy.prompts == ["pick orange fox plush toy"]
+
+
+def test_a_reconnect_after_the_reuse_window_starts_a_new_trial():
+    asked = []
+    boxes = rena_policy.StaticBoxes(_Recording(), _named_boxes(asked), "image", named=True, reconnect_s=0.0)
+    boxes.for_connection("70.48.185.28").infer(_pick())
+    boxes.for_connection("70.48.185.28").infer(_pick())
+    assert asked == ["pick up the stuffed toys", "pick up the stuffed toys"]

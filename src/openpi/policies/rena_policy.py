@@ -24,6 +24,7 @@ import json
 import logging
 import pathlib
 import re
+import threading
 import time
 from typing import TYPE_CHECKING, Literal, Protocol
 
@@ -562,8 +563,9 @@ class CommandAnchor(_base_policy.BasePolicy):
     def metadata(self) -> dict:
         return self._policy.metadata
 
-    def for_connection(self) -> "CommandAnchor":
-        """This anchor for one client, with its own last command: clients sharing one would anchor on each other's."""
+    def for_connection(self, client: str | None = None) -> "CommandAnchor":
+        """This anchor for one connection, with its own last command: clients sharing one would anchor on each other's.
+        The client's address doesn't matter to it: a reconnect starts from the measured joints."""
         return CommandAnchor(self._policy, self._fps, self._late_s, sim=self._sim)
 
     def infer(self, obs: dict) -> dict:
@@ -632,6 +634,54 @@ class WristSource(Protocol):
     def latest(self) -> tuple[list[float] | None, float]: ...
 
 
+@dataclasses.dataclass
+class _Trial:
+    """One robot's trial on one served id: what `locate` answered for its first request."""
+
+    prompt: str
+    boxes: dict[str, list[float]] = dataclasses.field(default_factory=dict)
+    sizes: dict[str, tuple[int, int]] = dataclasses.field(default_factory=dict)
+    name: str | None = None
+    # Until a request of it is answered, a retry carries the first request's frame, so the wrist box still fits it.
+    answered: bool = False
+    failed: bool = False
+    last: float = dataclasses.field(default_factory=time.monotonic)
+    located: threading.Event = dataclasses.field(default_factory=threading.Event)
+
+
+class _Trials:
+    """Each robot's latest trial on one served id, by (client, prompt), shared by its connections: a robot whose
+    request timed out while Gemini answered sends it again on a new connection, which continues that trial, waiting
+    for the answer in flight, instead of asking Gemini again.
+
+    shortcut: a client is its address, so robots behind one NAT running the same id and prompt within reuse_s share a
+    trial; key it by a task id once rena_vla's client sends one."""
+
+    def __init__(self, reuse_s: float):
+        self._reuse_s = reuse_s
+        self._lock = threading.Lock()
+        self._by_key: dict[tuple[str, str], _Trial] = {}
+
+    def trial_for(self, client: str | None, prompt: str, *, reuse: bool) -> tuple[_Trial, bool]:
+        """(the trial, whether it is new and so needs locating)."""
+        now = time.monotonic()
+        with self._lock:
+            self._by_key = {k: t for k, t in self._by_key.items() if self._live(t, now)}
+            if reuse and (trial := self._by_key.get((client, prompt))) is not None:
+                return trial, False
+            trial = _Trial(prompt)
+            if client is not None:
+                self._by_key[client, prompt] = trial
+            return trial, True
+
+    def _live(self, trial: _Trial, now: float) -> bool:
+        return not trial.failed and (not trial.located.is_set() or now - trial.last <= self._reuse_s)
+
+
+# Set on a request StaticBoxes.prepare has seen, so its infer doesn't start the request's trial a second time.
+_PREPARED = "_static_boxes_prepared"
+
+
 class StaticBoxes(_base_policy.BasePolicy):
     """A rena policy whose pick and place skill prompts get the target's box on the base cameras, as training's box
     prompts gave it: <loc> tokens after the prompt (boxes_in "text") or outlines RenaInputs draws (boxes_in "image").
@@ -644,7 +694,12 @@ class StaticBoxes(_base_policy.BasePolicy):
     simulator's requests come at its own pace); other prompts pass through. With nameless, the policy gets the prompt
     without the target's name (nameless_prompt), as a third of training's box prompts were; the locate still gets it.
     With named, the locate also names what it boxed, answering the boxes and the name or None, and the trial's prompt
-    calls the target by that name (renamed_prompt), as the sim's name_box prompts did."""
+    calls the target by that name (renamed_prompt), as the sim's name_box prompts did.
+
+    A connection's first request off sim may be a request sent again after the client gave up waiting for Gemini: it
+    continues its client's trial with that prompt from the last `reconnect_s` (_Trials), waiting for the answer in
+    flight, instead of asking Gemini again. The server calls prepare, which starts trials and waits for Gemini, apart
+    from its one inference thread; infer calls it itself on a request that hasn't been through it."""
 
     def __init__(
         self,
@@ -659,18 +714,20 @@ class StaticBoxes(_base_policy.BasePolicy):
         sim: bool = False,
         nameless: bool = False,
         named: bool = False,
+        reconnect_s: float = 30.0,
+        client: str | None = None,
+        trials: _Trials | None = None,
     ):
         self._policy, self._locate, self._boxes_in, self._sim = policy, locate, boxes_in, sim
         self._nameless, self._named = nameless, named
-        self._target_name: str | None = None
         self._new_trial_after_s = new_trial_after_s
         self._tracker, self._wrist_max_age_s = wrist_tracker, wrist_max_age_s
         wrist = wrist_first or wrist_tracker is not None
         self._wrist_first = wrist_first
         self._cameras = (*STATIC_BOX_CAMERAS, WRIST_CAMERA) if wrist else STATIC_BOX_CAMERAS
-        self._prompt: str | None = None
-        self._boxes: dict[str, list[float]] = {}
-        self._sizes: dict[str, tuple[int, int]] = {}
+        self._reconnect_s, self._client = reconnect_s, client
+        self._trials = trials if trials is not None else _Trials(reconnect_s)
+        self._trial: _Trial | None = None
         self._last = -np.inf
         self._last_command: np.ndarray | None = None
 
@@ -678,10 +735,11 @@ class StaticBoxes(_base_policy.BasePolicy):
     def metadata(self) -> dict:
         return self._policy.metadata
 
-    def for_connection(self) -> "StaticBoxes":
-        """These boxes for one client, with its own trial: clients sharing one would take each other's boxes, or start
-        a trial, and its Gemini call, on nearly every request. The wrist tracker stays shared."""
-        inner = self._policy.for_connection() if hasattr(self._policy, "for_connection") else self._policy
+    def for_connection(self, client: str | None = None) -> "StaticBoxes":
+        """These boxes for one connection of `client`, with its own trial: clients sharing one would take each other's
+        boxes, or start a trial, and its Gemini call, on nearly every request. The wrist tracker and the trials by
+        client stay shared."""
+        inner = self._policy.for_connection(client) if hasattr(self._policy, "for_connection") else self._policy
         return StaticBoxes(
             inner,
             self._locate,
@@ -693,48 +751,83 @@ class StaticBoxes(_base_policy.BasePolicy):
             sim=self._sim,
             nameless=self._nameless,
             named=self._named,
+            reconnect_s=self._reconnect_s,
+            client=client,
+            trials=self._trials,
         )
 
-    def infer(self, obs: dict) -> dict:
+    def prepare(self, obs: dict) -> dict:
+        """The request with its trial started, if it starts one: located, or continued from its client's last."""
+        obs = {**obs, _PREPARED: True}
         prompt = obs.get("prompt", "")
         if (question := box_question(prompt)) is None:
-            return self._policy.infer(obs)
+            return obs
+        previous = self._trial.prompt if self._trial else None
         if self._sim:
-            first = not sim_same_trial(prompt, self._prompt, self._last_command, obs["observation.state"])
+            new = not sim_same_trial(prompt, previous, self._last_command, obs["observation.state"])
         else:
-            first = prompt != self._prompt or time.monotonic() - self._last > self._new_trial_after_s
-        if first:
+            new = prompt != previous or time.monotonic() - self._last > self._new_trial_after_s
+        if new:
+            reuse = self._trial is None and not self._sim
+            self._trial, start = self._trials.trial_for(self._client, prompt, reuse=reuse)
+            if not start:
+                self._trial.located.wait()
+                if self._trial.failed:
+                    self._trial, start = self._trials.trial_for(self._client, prompt, reuse=False)
+                else:
+                    logging.info("Trial %r continued on a new connection of %s", prompt, self._client)
+            if start:
+                self._start(self._trial, obs, question)
+        return obs
+
+    def _start(self, trial: _Trial, obs: dict, question: tuple[str, str]) -> None:
+        try:
             if self._tracker:
                 self._tracker.stop()
             images = {cam: np.asarray(obs[f"observation.images.{cam}"]) for cam in CAMERAS.values()}
             found, name = self._locate(images, *question) if self._named else (self._locate(images, *question), None)
-            self._boxes = {cam: found[cam] for cam in self._cameras if found.get(cam)}
-            self._sizes = {cam: (im.shape[1], im.shape[0]) for cam, im in images.items()}
-            self._prompt = prompt
+            trial.boxes = {cam: found[cam] for cam in self._cameras if found.get(cam)}
+            trial.sizes = {cam: (im.shape[1], im.shape[0]) for cam, im in images.items()}
             seen = {cam: box for cam, box in found.items() if box}
-            self._target_name = name if seen else None
-            if self._tracker and (seen := {cam: box for cam, box in found.items() if box}):
+            trial.name = name if seen else None
+            if self._tracker and seen:
                 self._tracker.start(images, seen)
-            logging.info("New trial %r: boxes %s, named %r", prompt, self._boxes, self._target_name)
-        boxes = {cam: box for cam, box in self._boxes.items() if first or cam in STATIC_BOX_CAMERAS}
+            logging.info("New trial %r: boxes %s, named %r", trial.prompt, trial.boxes, trial.name)
+        except BaseException:
+            trial.failed = True
+            raise
+        finally:
+            trial.last = time.monotonic()
+            trial.located.set()
+
+    def infer(self, obs: dict) -> dict:
+        if not obs.get(_PREPARED):
+            obs = self.prepare(obs)
+        obs = {k: v for k, v in obs.items() if k != _PREPARED}
+        prompt = obs.get("prompt", "")
+        if box_question(prompt) is None:
+            return self._policy.infer(obs)
+        trial = self._trial
+        first = not trial.answered
+        boxes = {cam: box for cam, box in trial.boxes.items() if first or cam in STATIC_BOX_CAMERAS}
         if self._tracker and not first:
             box, age = self._tracker.latest()
             if box is not None and age <= self._wrist_max_age_s:
                 boxes[WRIST_CAMERA] = box
-        obs = dict(obs)
         if self._nameless:
             obs["prompt"] = nameless_prompt(prompt)
-        elif self._target_name:
-            obs["prompt"] = renamed_prompt(prompt, self._target_name)
+        elif trial.name:
+            obs["prompt"] = renamed_prompt(prompt, trial.name)
         if self._boxes_in == "text":
             from autolabel_prompts import with_boxes
 
-            obs["prompt"] = with_boxes(obs["prompt"], boxes, self._sizes)
+            obs["prompt"] = with_boxes(obs["prompt"], boxes, trial.sizes)
         else:
             obs["target_boxes"] = boxes
         try:
             out = self._policy.infer(obs)
         finally:
             self._last = time.monotonic()
+        trial.answered, trial.last = True, self._last
         self._last_command = held_last_step(out["actions"])
         return out
