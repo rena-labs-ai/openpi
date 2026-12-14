@@ -549,6 +549,9 @@ class CommandAnchor(_base_policy.BasePolicy):
     chunk, so the last command is that held one; unheld, a policy pushing into the shell would anchor each chunk
     further in.
 
+    A request with stage_only, a stage reading the client takes while a chunk plays, gets the measured joints and
+    leaves the last command and the clock as they were.
+
     With sim, the clock says nothing (a simulator plays chunks at its own pace): a request with the same prompt gets
     the last step unless the arm is more than SIM_NEW_TRIAL_RAD from it, as after a reset for a new trial."""
 
@@ -569,6 +572,11 @@ class CommandAnchor(_base_policy.BasePolicy):
         return CommandAnchor(self._policy, self._fps, self._late_s, sim=self._sim)
 
     def infer(self, obs: dict) -> dict:
+        if obs.get("stage_only"):
+            # a stage reading while a chunk plays: its actions are dropped, so the next request still follows the chunk
+            return self._policy.infer(
+                {**obs, "observation.prev_action": np.asarray(obs["observation.state"], np.float32)}
+            )
         prompt = obs.get("prompt")
         waited = time.monotonic() - self._replied
         if self._sim:

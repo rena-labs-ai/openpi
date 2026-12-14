@@ -397,6 +397,25 @@ def test_in_sim_a_chunk_continues_from_the_last_command_until_the_arm_is_reset()
     np.testing.assert_allclose(echo.prev[3], near)
 
 
+def test_stage_readings_while_a_chunk_plays_leave_the_next_chunk_anchored_on_the_played_one(monkeypatch):
+    clock = [100.0]
+    monkeypatch.setattr(rena_policy.time, "monotonic", lambda: clock[0])
+    echo = _Echo()
+    anchor = rena_policy.CommandAnchor(echo, fps=1.0)  # a 2-step chunk plays for 2 s
+    state = np.zeros(7, np.float32)
+    state[1] = -1.0
+    anchor.infer({"observation.state": state, "prompt": "pick lego"})
+    for t in (100.4, 100.8, 101.2, 101.6):
+        clock[0] = t
+        anchor.infer({"observation.state": state + 0.05, "prompt": "pick lego", "stage_only": True})
+    clock[0] = 102.1
+    anchor.infer({"observation.state": state + 0.1, "prompt": "pick lego"})
+    np.testing.assert_allclose(echo.prev[1], state + 0.05)
+    played = state + 0.2
+    played[1] = -1.0
+    np.testing.assert_allclose(echo.prev[5], played)
+
+
 def test_in_sim_boxes_are_found_once_per_trial_however_slow_the_simulator():
     asked, sent = [], []
 
