@@ -1,6 +1,5 @@
 import json
 import os
-import sys
 import types
 
 os.environ["JAX_PLATFORMS"] = "cpu"
@@ -177,10 +176,9 @@ def _fake_gemini(monkeypatch):
         "image_2": None,
         "image_1": {"point": [0, 0], "box": SPECK},
     }
-    pointing = types.SimpleNamespace(ask_frames=lambda frames, command, what, thinking: (answer, {"tokens": 1}))
-    look = types.SimpleNamespace(sheet=lambda images, answer: np.zeros((2, 2, 3), np.uint8))
-    monkeypatch.setitem(sys.modules, "pointing", pointing)
-    monkeypatch.setitem(sys.modules, "look", look)
+    monkeypatch.setattr(
+        serve_policy.pointing, "ask_frames", lambda frames, command, what, thinking: (answer, {"tokens": 1})
+    )
     return answer
 
 

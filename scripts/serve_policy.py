@@ -7,6 +7,8 @@ import pathlib
 import socket
 import time
 
+import autolabel_pointing as pointing
+import cv2
 import jax
 import numpy as np
 from openpi_client import base_policy as _base_policy
@@ -47,8 +49,7 @@ class Roster:
     choose by id (see WebsocketPolicyServer). A JSON file:
     {"default": id, "models": [{"id": "<exp>/<step>", "config": "pi05_rena_full", "dir": "<checkpoint dir>"}, ...]}
     A model with "boxes": true is also served as "<id>+boxes": its pick and place prompts get the target's box from
-    Gemini once per trial (rena_policy.StaticBoxes, gemini_locate), which needs rena-autolabel's autolabel folder
-    importable and GEMINI_API_KEY set; with "wristboxes": true it is also served as "<id>+wristboxes", whose first
+    Gemini once per trial (rena_policy.StaticBoxes, gemini_locate), which needs GEMINI_API_KEY set; with "wristboxes": true it is also served as "<id>+wristboxes", whose first
     request of a trial gets the wrist camera's box too, with "namelessboxes": true as "<id>+namelessboxes", which is
     "+wristboxes" with the target's name left out of the prompt the model gets ("pick object"), and with
     "trackedboxes": true as "<id>+trackedboxes", whose later requests get the wrist box SAM tracks through the robot's
@@ -61,7 +62,8 @@ class Roster:
     boxes_dir: str = "boxes"
     # If set, every request each id answers is recorded in <record_dir>/<id>/ as the model got it, boxes included.
     record_dir: str | None = None
-    # host:port of rena-autolabel's track_server, for models with "trackedboxes" or "tracked_box_names".
+    # host:port of rena-autolabel's track_server, for models with "trackedboxes" or "tracked_box_names", whose client
+    # (track_server.TrackerClient) is imported from rena-autolabel's autolabel folder.
     tracker: str | None = None
     # The client is rena-sim: chunks play at the simulator's pace, so CommandAnchor and StaticBoxes go by the arm, not
     # the clock.
@@ -342,13 +344,10 @@ as a noun phrase without an article."""
 
 
 def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str | None, dict]:
-    """pointing.ask_frames without thinking, with Gemini's name for what it pointed to in the same answer: its answer
+    """autolabel_pointing.ask_frames without thinking, with Gemini's name for what it pointed to in the same answer: its answer
     per camera as ask_frames gives it, the name or None, and the token usage. Each camera's answer comes under that
     camera's name, not ask_frames' image number, which Gemini sometimes counted from 0 and so put every box on the
     camera before its own."""
-    import pointing
-    from vlm_point import Gemini
-
     keys = {c: pointing.NAMES[c].replace(" ", "_") for c in pointing.CAMS}
     view = {
         "type": "OBJECT",
@@ -366,7 +365,7 @@ def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str |
     }
     parts = [p for i, c in enumerate(pointing.CAMS) for p in (f"Image {i + 1}: {pointing.NAMES[c]}", frames[c])]
     by_camera = f"\nGive each image's answer under its camera's name: {', '.join(repr(k) for k in keys.values())}."
-    gem = Gemini(pointing.MODEL)
+    gem = pointing.Gemini(pointing.MODEL)
     reply = gem.ask(
         parts,
         pointing.PROMPT.format(command=command, what=what) + by_camera + NAME_ASK,
@@ -388,16 +387,12 @@ def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str |
 
 
 def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA, named: bool = False):
-    """A StaticBoxes locate: rena-autolabel's deploy question to Gemini (pointing.ask_frames on all three cameras, no
+    """A StaticBoxes locate: rena-autolabel's deploy question to Gemini (autolabel_pointing.ask_frames on all three cameras, no
     thinking). Each call is kept in boxes_dir under its own name: the RGB frames Gemini saw (.npz), its whole answer
-    before any box is dropped (.json, which names the .npz) and the frames with the boxes drawn (look.sheet, .jpg). A
+    before any box is dropped (.json, which names the .npz) and the frames with the boxes drawn (sheet, .jpg). A
     box smaller than min_box_area counts as no box; one smaller than MIN_BOX_AREA is grown to it (grow_box). Named, the
     same question also asks Gemini to name what it boxed (ask_frames_named), and the locate answers the boxes and the
     name."""
-    import cv2
-    import look
-    import pointing
-
     boxes_dir.mkdir(parents=True, exist_ok=True)
 
     def locate(images: dict, command: str, what: str) -> dict:
@@ -410,7 +405,7 @@ def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA
         # microseconds: several clients may ask for the same target within a second
         name = f"{datetime.datetime.now().astimezone().strftime('%Y%m%d_%H%M%S_%f')}_{what.removeprefix('the ').replace(' ', '_')}"
         np.savez_compressed(boxes_dir / f"{name}.npz", **images)
-        cv2.imwrite(str(boxes_dir / f"{name}.jpg"), look.sheet(images, answer))
+        cv2.imwrite(str(boxes_dir / f"{name}.jpg"), pointing.sheet(images, answer))
         record = {
             "command": command,
             "what": what,

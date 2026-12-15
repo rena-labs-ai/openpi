@@ -1,0 +1,10 @@
+[project]
+name = "autolabel-pointing"
+version = "0.1.0"
+description = "Gemini pointing at a skill's target as training's deploy boxes were asked; numpy and OpenCV only, so openpi's serving can install it"
+requires-python = ">=3.10"
+dependencies = ["numpy", "opencv-python"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
