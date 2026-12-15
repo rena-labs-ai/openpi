@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from openpi.policies import policy_config
+from openpi.shared import normalize
 from openpi.training import config as training_config
 
 from . import serve_policy
@@ -257,3 +258,11 @@ def test_each_gemini_call_keeps_the_frames_it_saw_beside_its_whole_answer(monkey
         frames = np.load(tmp_path / record["frames"])
         assert sorted(frames.files) == ["image_0", "image_1", "image_2"]
         assert (frames["image_1"] == value).all()
+
+
+@pytest.mark.parametrize("asset_id", ["renav2_guarded_v6", "rena/rena_autolabel_v4_interp"])
+def test_a_checkpoints_norm_stats_load_from_its_one_asset_id_even_a_nested_one(tmp_path, asset_id):
+    stats = {"state": normalize.NormStats(mean=np.array([1.0, 2.0]), std=np.array([3.0, 4.0]))}
+    normalize.save(tmp_path / "assets" / asset_id, stats)
+    (tmp_path / "params").mkdir()
+    assert serve_policy.checkpoint_norm_stats(str(tmp_path))["state"].mean.tolist() == [1.0, 2.0]

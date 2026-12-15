@@ -179,9 +179,10 @@ def create_policy(args: Args) -> _base_policy.BasePolicy:
 def checkpoint_norm_stats(ckpt_dir: str) -> dict:
     """Norm stats from the checkpoint's own assets dir. The shared config's
     asset_id names only ONE model's assets, so each sibling checkpoint must
-    resolve its own (each self-contained prefix holds exactly one asset id)."""
+    resolve its own (each self-contained prefix holds exactly one asset id, which may be a path such as
+    rena/rena_autolabel_v4_interp)."""
     assets = pathlib.Path(ckpt_dir) / "assets"
-    ids = [p.name for p in assets.iterdir() if p.is_dir()]
+    ids = [str(p.parent.relative_to(assets)) for p in assets.rglob("norm_stats.json")]
     if len(ids) != 1:
         raise ValueError(f"expected exactly one asset id under {assets}, got {ids}")
     return _checkpoints.load_norm_stats(assets, ids[0])
