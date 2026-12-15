@@ -297,7 +297,7 @@ class AutolabelPrompt(transforms.DataTransformFn):
         if self.annotate and self.state_in_prompt and not data["drop_state"]:
             data["annotation"] = ""
         # drawn after the prompt's, the annotation's and the state's, so those stay as they were
-        if pick_tail is not None and "actions" in data and _prompts_pick(text):
+        if pick_tail is not None and "actions" in data and _picking(commanded, frame, text):
             data["actions"] = _held_after(data["actions"], frame - self.action_lookback, pick_tail.stop - 1)
         if rec is not None and self.pick_when_holding and rng.random() < self.pick_when_holding:
             data |= self._picking_while_holding(rec, frame, rng)
@@ -363,12 +363,15 @@ def _held_after(actions: np.ndarray, first: int, last: int) -> np.ndarray:
     return actions
 
 
-def _prompts_pick(text: str) -> bool:
+def _picking(rec: dict, frame: int, text: str) -> bool:
+    """Whether the frame is in its pick skill and prompted to pick: a recording's own instruction may read as a pick
+    ("pick plush") where its frames are placing."""
+    from autolabel_prompts import skill_at
     from rena_task_grammar import FORM_PICK
     from rena_task_grammar import parse
 
     parts = parse(text)
-    return parts is not None and parts.form == FORM_PICK
+    return skill_at(rec, frame)["name"] == "pick" and parts is not None and parts.form == FORM_PICK
 
 
 # Frames either side of an inventory moment (0.5 fps) whose boxes still stand for where its object is.

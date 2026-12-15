@@ -392,6 +392,30 @@ def test_the_pick_tail_prompts_pick_a_second_past_pick_done_and_holds_pick_chunk
         assert untouched(out, 40)
 
 
+def test_a_task_prompt_reading_as_a_pick_holds_no_place_frame(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    from autolabel_prompts import Mix
+
+    rec = _labels()
+    rec["skills"][0]["done"], rec["skills"][1]["done"] = 60, 100
+    rec["instruction"] = "pick plush"  # three recordings' instructions read so
+    labels = tmp_path / "autolabel.jsonl"
+    labels.write_text(json.dumps(rec) + "\n")
+    prompter = rena_policy.AutolabelPrompt(
+        str(labels),
+        boxes_in="image",
+        prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0),
+        pick_tail_s=1.0,
+        action_lookback=1,
+        seed=0,
+    )
+    actions = np.repeat(np.arange(149, 200, dtype=np.float32)[:, None], 7, axis=1)
+    outs = [prompter({"episode_index": 3, "frame_index": 150, "prompt": "task", "actions": actions}) for _ in range(20)]
+    assert any(o["prompt"] == "pick plush" for o in outs)
+    for out in outs:
+        np.testing.assert_array_equal(out["actions"], actions)
+
+
 def test_without_a_pick_tail_the_prompts_and_actions_are_as_before(tmp_path):
     pytest.importorskip("autolabel_prompts")
     labels = _held_labels(tmp_path)
