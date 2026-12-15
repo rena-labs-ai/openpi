@@ -869,7 +869,14 @@ GROUNDING_HOLDOUTS = tuple(
 )
 
 
-def _rena_grounding(name: str, *, lora: bool = False, pick_tail: bool = False, toronto: bool = False) -> TrainConfig:
+def _rena_grounding(
+    name: str,
+    *,
+    lora: bool = False,
+    pick_tail: bool = False,
+    toronto: bool = False,
+    repo_id: str = "rena/rena_autolabel_v4_interp",
+) -> TrainConfig:
     """pi05_rena_tor_cotrain_argus_identify's recipe for grounding: the robot frames mostly prompted with boxes, some
     cameras' boxes left out as the deployed grounder misses them, and a few frames teaching the backbone to locate
     objects (rena_policy.TASKS); the VL share on boxes with names (Pantheon's and our episodes' dense inventory boxes,
@@ -897,7 +904,7 @@ def _rena_grounding(name: str, *, lora: bool = False, pick_tail: bool = False, t
         split="train",
         anchor="command",
         action_norm="per_timestep",
-        repo_id="rena/rena_autolabel_v4_interp",
+        repo_id=repo_id,
         site_holdout=() if toronto else TORONTO,
         targets="cotrain",
         vl_datasets=tuple(vl),
@@ -1265,6 +1272,13 @@ _CONFIGS = [
     # pi05_rena_tor_cotrain_grounding with the pick prompt as production's pick episodes train it and the Toronto
     # deployments trained on
     _rena_grounding("pi05_rena_cotrain_grounding_mv_picktail", pick_tail=True, toronto=True),
+    # pi05_rena_cotrain_grounding_mv_picktail on v6: v4 and 837 newer deployment episodes, two robots more
+    _rena_grounding(
+        "pi05_rena_cotrain_grounding_mv_picktail_v6",
+        pick_tail=True,
+        toronto=True,
+        repo_id="rena/rena_autolabel_v6_interp",
+    ),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
