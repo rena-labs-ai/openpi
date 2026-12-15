@@ -24,6 +24,18 @@ if [ -n "${GIT_COMMIT:-}" ]; then
     export UV_PROJECT_ENVIRONMENT=$clone/.venv
     echo "running $GIT_COMMIT from $pinned"
 fi
+# Python maps the venv's libraries (about 6 GB) page by page, which a busy Lustre serves at tens of KB/s: up to an hour
+# of imports a job. Each job unpacks a tarball of the venv to node-local disk instead, one sequential read. The tarball
+# is named by the installed files' hashes, so a sync that changes the venv builds a new one.
+venv=${UV_PROJECT_ENVIRONMENT:-$PWD/.venv}
+key=$(cat "$venv"/lib/python3*/site-packages/*.dist-info/RECORD | md5sum | cut -c1-12)
+tarball=$SCRATCH/venv-cache/openpi-$key.tar
+mkdir -p "${tarball%/*}"
+flock "${tarball%/*}/.lock" bash -c \
+    '[ -f "$2" ] || { tar -cf "$2.part" -C "$1" . && rm -f "${2%/*}"/openpi-*.tar && mv "$2.part" "$2"; }' _ "$venv" "$tarball"
+mkdir -p "$SLURM_TMPDIR/venv"
+tar -xf "$tarball" -C "$SLURM_TMPDIR/venv"
+export UV_PROJECT_ENVIRONMENT=$SLURM_TMPDIR/venv
 data=$SCRATCH/rena-data
 ckpt=$SCRATCH/openpi-checkpoints
 export HF_LEROBOT_HOME=$data/lerobot_home OPENPI_DATA_HOME=$data/openpi_cache HF_HOME=$data/hf_cache
