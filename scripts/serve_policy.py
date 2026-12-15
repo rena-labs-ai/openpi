@@ -70,10 +70,10 @@ class Roster:
 class ModelSet:
     """Load several checkpoints of one training config from a models.json
     roster: {"models": [{"id", "label", "delivered_at", "task_grammar", "dir"}, ...],
-    "default": "<id>"}.
+    "default": "<id>"}; an entry may name its own training config ("config").
     The model is selected per connection (ws path /m/<id>)."""
 
-    # Training config name shared by every checkpoint in the set.
+    # Training config name of every checkpoint in the set whose entry names none.
     config: str
     # Path to the models.json roster.
     roster: str
@@ -156,23 +156,30 @@ def checkpoint_norm_stats(ckpt_dir: str) -> dict:
     return _checkpoints.load_norm_stats(assets, ids[0])
 
 
-def create_model_set(args: Args) -> tuple[dict[str, _policy.Policy], str, dict[str, dict]]:
-    """(policies, default id, catalog fields per id) from a models.json roster."""
+def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], str, dict[str, dict]]:
+    """(policies, default id, catalog fields per id) from a models.json roster. An entry with "config" is built from
+    that training config instead of the set's, and one whose config anchors actions on the last command gets it from
+    CommandAnchor, as rena's clients don't send it."""
     roster = json.loads(pathlib.Path(args.policy.roster).read_text())
-    train_config = _config.get_config(args.policy.config)
-    policies: dict[str, _policy.Policy] = {}
+    policies: dict[str, _base_policy.BasePolicy] = {}
+    built: dict[str, tuple[_policy.Policy, _config.TrainConfig]] = {}
     catalog: dict[str, dict] = {}
     for m in roster["models"]:
-        logging.info("Loading model %s from %s", m["id"], m["dir"])
-        policies[m["id"]] = _policy_config.create_trained_policy(
+        train_config = _config.get_config(m.get("config", args.policy.config))
+        logging.info("Loading model %s (%s) from %s", m["id"], train_config.name, m["dir"])
+        policy = _policy_config.create_trained_policy(
             train_config,
             m["dir"],
             default_prompt=args.default_prompt,
             norm_stats=checkpoint_norm_stats(m["dir"]),
         )
+        command = getattr(train_config.data, "anchor", "state") == "command"
+        policies[m["id"]] = rena_policy.CommandAnchor(policy) if command else policy
+        built[m["id"]] = policy, train_config
         catalog[m["id"]] = catalog_fields(m)
     default = roster["default"]
-    warm_default(policies[default], default, train_config)
+    policy, train_config = built[default]
+    warm_default(policy, default, train_config)
     return policies, default, catalog
 
 

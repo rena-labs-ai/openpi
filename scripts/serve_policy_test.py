@@ -8,6 +8,9 @@ os.environ["JAX_PLATFORMS"] = "cpu"
 import numpy as np
 import pytest
 
+from openpi.policies import policy_config
+from openpi.training import config as training_config
+
 from . import serve_policy
 
 
@@ -33,6 +36,49 @@ def test_a_field_the_roster_lacks_is_null_and_the_label_falls_back_to_the_id():
         "delivered_at": None,
         "task_grammar": None,
     }
+
+
+def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one_gets_a_command_anchor(
+    monkeypatch, tmp_path
+):
+    def config(name, anchor):
+        model = types.SimpleNamespace(fake_obs=lambda: name)
+        return types.SimpleNamespace(name=name, data=types.SimpleNamespace(anchor=anchor), model=model)
+
+    configs = {"pi05_prod": config("pi05_prod", "state"), "pi05_ours": config("pi05_ours", "command")}
+    built, warmed = {}, []
+
+    class _Policy:
+        def warm(self, obs):
+            warmed.append(obs)
+
+    def create(train_config, ckpt_dir, **kwargs):
+        built[ckpt_dir] = train_config.name
+        return _Policy()
+
+    monkeypatch.setattr(training_config, "get_config", configs.__getitem__)
+    monkeypatch.setattr(policy_config, "create_trained_policy", create)
+    monkeypatch.setattr(serve_policy, "checkpoint_norm_stats", lambda ckpt_dir: None)
+    roster = tmp_path / "models.json"
+    roster.write_text(
+        json.dumps(
+            {
+                "default": "ours/1",
+                "models": [
+                    {"id": "prod/1", "dir": "/nvme/prod/1"},
+                    {"id": "ours/1", "dir": "/nvme/ours/1", "config": "pi05_ours", "label": "ours"},
+                ],
+            }
+        )
+    )
+    args = serve_policy.Args(policy=serve_policy.ModelSet(config="pi05_prod", roster=str(roster)))
+    policies, default, catalog = serve_policy.create_model_set(args)
+    assert built == {"/nvme/prod/1": "pi05_prod", "/nvme/ours/1": "pi05_ours"}
+    assert isinstance(policies["prod/1"], _Policy)
+    assert isinstance(policies["ours/1"], serve_policy.rena_policy.CommandAnchor)
+    assert default == "ours/1"
+    assert warmed == ["pi05_ours"]
+    assert catalog["ours/1"] == {"label": "ours", "delivered_at": None, "task_grammar": None}
 
 
 LEGO = [0.506, 0.697, 0.541, 0.752]  # a simulated brick in a base camera: 0.19% of it
