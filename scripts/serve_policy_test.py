@@ -83,8 +83,6 @@ def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one
 
 
 def _named_boxes(monkeypatch):
-    """Checkpoints of a command-anchored "pi05_ours" whose requests are kept, and a Gemini that names and boxes a red
-    lego brick: the locates made (named or not), the (prompt, base box) each model got, and the checkpoints warmed."""
     config = types.SimpleNamespace(
         name="pi05_ours",
         data=training_config.LeRobotRenaDataConfig(anchor="command", boxes_in="image"),

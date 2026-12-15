@@ -270,15 +270,12 @@ def create_roster(
 
 
 class BoxKind(NamedTuple):
-    """How a box variant asks and prompts (rena_policy.StaticBoxes)."""
-
     wrist_first: bool = False
     tracked: bool = False
     named: bool = False
     nameless: bool = False
 
 
-# Each box variant by the roster key that asks for it (see Roster).
 BOX_KINDS = {
     "boxes": BoxKind(),
     "wristboxes": BoxKind(wrist_first=True),

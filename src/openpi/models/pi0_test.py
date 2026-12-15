@@ -9,10 +9,10 @@ import pytest
 
 from openpi.models import model as _model
 from openpi.models.pi0 import LOC0
-from openpi.models.pi0 import target_masks
 from openpi.models.pi0 import masked_mean_pool
 from openpi.models.pi0 import stage_ce_and_acc
 from openpi.models.pi0 import target_ce
+from openpi.models.pi0 import target_masks
 import openpi.models.pi0_config as _pi0_config
 import openpi.training.optimizer as _optimizer
 

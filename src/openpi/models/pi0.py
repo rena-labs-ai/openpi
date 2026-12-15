@@ -61,8 +61,8 @@ def target_ce(nll, target_mask, keep=None):
 
 
 def target_masks(prefix_mask, prefix_ar_mask, target_mask):
-    """The target loss's backbone pass over [images | prompt | targets]: the prefix bidirectional and the targets causal
-    after it. Returns the input mask [b, p + t] and the attention mask [b, p + t, p + t]."""
+    """The backbone pass over [images | prompt | targets]: the prefix bidirectional and the targets causal after it.
+    Returns the input mask [b, p + t] and the attention mask [b, p + t, p + t]."""
     input_mask = jnp.concatenate([prefix_mask, target_mask], axis=1)
     ar_mask = jnp.concatenate([prefix_ar_mask, jnp.ones(target_mask.shape[1], dtype=jnp.bool_)])
     return input_mask, make_attn_mask(input_mask, ar_mask)
@@ -308,7 +308,9 @@ class Pi0(_model.BaseModel):
         tokens = jnp.full((b, n), LOC0, jnp.int32)
         is_loc = jnp.zeros((b, n), jnp.bool_)
         for i in range(n):
-            input_mask, attn_mask = target_masks(prefix_mask, prefix_ar_mask, jnp.broadcast_to(jnp.arange(n) < i, (b, n)))
+            input_mask, attn_mask = target_masks(
+                prefix_mask, prefix_ar_mask, jnp.broadcast_to(jnp.arange(n) < i, (b, n))
+            )
             targets = self.PaliGemma.llm(tokens, method="embed")
             (out, _), _ = self.PaliGemma.llm(
                 [jnp.concatenate([prefix_tokens, targets], axis=1), None],
