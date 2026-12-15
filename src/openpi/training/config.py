@@ -890,6 +890,7 @@ def _rena_grounding(
     sticky: bool = False,
     balance: bool = False,
     measured_prompt: bool = False,
+    repo_id: str = "rena/rena_autolabel_v4_interp",
 ) -> TrainConfig:
     """pi05_rena_tor_cotrain_argus_identify's recipe for grounding: the robot frames mostly prompted with boxes, some
     cameras' boxes left out as the deployed grounder misses them, and a few frames teaching the backbone to locate
@@ -932,7 +933,7 @@ def _rena_grounding(
         split="train",
         anchor="command",
         action_norm="per_timestep",
-        repo_id="rena/rena_autolabel_v4_interp",
+        repo_id=repo_id,
         site_holdout=() if toronto else TORONTO,
         cotrain=True,
         vl_datasets=tuple(vl),
@@ -1317,6 +1318,13 @@ _CONFIGS = [
     _rena_grounding("pi05_rena_tor_cotrain_grounding_measured_lora", lora=True, measured_prompt=True),
     # pi05_rena_tor_cotrain_grounding with the measured joints in the prompt's state
     _rena_grounding("pi05_rena_tor_cotrain_grounding_measured", measured_prompt=True),
+    # pi05_rena_cotrain_grounding_mv_picktail on v6: v4 and 837 newer deployment episodes, two robots more
+    _rena_grounding(
+        "pi05_rena_cotrain_grounding_mv_picktail_v6",
+        pick_tail=True,
+        toronto=True,
+        repo_id="rena/rena_autolabel_v6_interp",
+    ),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
