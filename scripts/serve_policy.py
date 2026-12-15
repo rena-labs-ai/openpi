@@ -37,6 +37,8 @@ class Checkpoint:
     config: str
     # Checkpoint directory (e.g., "checkpoints/pi0_aloha_sim/exp/10000").
     dir: str
+    # The client is a simulator, which plays chunks at its own pace: CommandAnchor goes by the arm, not the clock.
+    sim: bool = False
 
 
 @dataclasses.dataclass
@@ -77,6 +79,8 @@ class ModelSet:
     config: str
     # Path to the models.json roster.
     roster: str
+    # The client is a simulator, which plays chunks at its own pace: CommandAnchor goes by the arm, not the clock.
+    sim: bool = False
 
 
 @dataclasses.dataclass
@@ -134,13 +138,25 @@ def create_default_policy(env: EnvMode, *, default_prompt: str | None = None) ->
     raise ValueError(f"Unsupported environment mode: {env}")
 
 
-def create_policy(args: Args) -> _policy.Policy:
+def anchored(
+    policy: _base_policy.BasePolicy, train_config: _config.TrainConfig, *, sim: bool
+) -> _base_policy.BasePolicy:
+    """The policy through CommandAnchor when its config anchors actions on the last command, which rena's clients don't
+    send."""
+    if getattr(train_config.data, "anchor", "state") != "command":
+        return policy
+    return rena_policy.CommandAnchor(policy, sim=sim)
+
+
+def create_policy(args: Args) -> _base_policy.BasePolicy:
     """Create a policy from the given arguments."""
     match args.policy:
         case Checkpoint():
-            return _policy_config.create_trained_policy(
-                _config.get_config(args.policy.config), args.policy.dir, default_prompt=args.default_prompt
+            train_config = _config.get_config(args.policy.config)
+            policy = _policy_config.create_trained_policy(
+                train_config, args.policy.dir, default_prompt=args.default_prompt
             )
+            return anchored(policy, train_config, sim=args.policy.sim)
         case Default():
             return create_default_policy(args.env, default_prompt=args.default_prompt)
 
@@ -162,7 +178,6 @@ def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], st
     CommandAnchor, as rena's clients don't send it."""
     roster = json.loads(pathlib.Path(args.policy.roster).read_text())
     policies: dict[str, _base_policy.BasePolicy] = {}
-    built: dict[str, tuple[_policy.Policy, _config.TrainConfig]] = {}
     catalog: dict[str, dict] = {}
     for m in roster["models"]:
         train_config = _config.get_config(m.get("config", args.policy.config))
@@ -173,14 +188,11 @@ def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], st
             default_prompt=args.default_prompt,
             norm_stats=checkpoint_norm_stats(m["dir"]),
         )
-        command = getattr(train_config.data, "anchor", "state") == "command"
-        policies[m["id"]] = rena_policy.CommandAnchor(policy) if command else policy
-        built[m["id"]] = policy, train_config
+        if m["id"] == roster["default"]:
+            warm_default(policy, m["id"], train_config)
+        policies[m["id"]] = anchored(policy, train_config, sim=args.policy.sim)
         catalog[m["id"]] = catalog_fields(m)
-    default = roster["default"]
-    policy, train_config = built[default]
-    warm_default(policy, default, train_config)
-    return policies, default, catalog
+    return policies, roster["default"], catalog
 
 
 def catalog_fields(entry: dict) -> dict:
@@ -226,11 +238,9 @@ def create_roster(
         train_config = _config.get_config(m["config"])
         policy = _policy_config.create_trained_policy(train_config, m["dir"], default_prompt=default_prompt)
 
-        def served(mid: str, policy=policy, anchor=train_config.data.anchor) -> _base_policy.BasePolicy:
+        def served(mid: str, policy=policy, train_config=train_config) -> _base_policy.BasePolicy:
             # each id its own anchor: a robot's trial runs on one id
-            if anchor != "command":
-                return recorded(policy, mid)
-            return rena_policy.CommandAnchor(recorded(policy, mid), sim=roster.sim)
+            return anchored(recorded(policy, mid), train_config, sim=roster.sim)
 
         served(m["id"]).infer(rena_policy.make_rena_example())
         logging.info("Loaded %s (%s) from %s", m["id"], m["config"], m["dir"])
@@ -322,7 +332,7 @@ def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str |
     }
     schema = {
         "type": "OBJECT",
-        "properties": {"name": {"type": "STRING"}, **{k: view for k in keys.values()}},
+        "properties": {"name": {"type": "STRING"}, **dict.fromkeys(keys.values(), view)},
         "required": ["name", *keys.values()],
     }
     parts = [p for i, c in enumerate(pointing.CAMS) for p in (f"Image {i + 1}: {pointing.NAMES[c]}", frames[c])]
@@ -341,7 +351,7 @@ def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str |
         p, b = r.get("point") or [], r.get("box_2d") or []
         visible = r.get("visible") and len(p) == 2 and len(b) == 4
         answer[c] = (
-            dict(point=[p[1] / 1000, p[0] / 1000], box=[b[1] / 1000, b[0] / 1000, b[3] / 1000, b[2] / 1000])
+            {"point": [p[1] / 1000, p[0] / 1000], "box": [b[1] / 1000, b[0] / 1000, b[3] / 1000, b[2] / 1000]}
             if visible
             else None
         )

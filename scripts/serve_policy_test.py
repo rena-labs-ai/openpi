@@ -81,6 +81,34 @@ def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one
     assert catalog["ours/1"] == {"label": "ours", "delivered_at": None, "task_grammar": None}
 
 
+@pytest.mark.parametrize("sim", [False, True])
+def test_a_single_command_anchored_checkpoint_gets_its_last_command_by_the_arm_in_sim_and_by_the_clock_on_a_robot(
+    monkeypatch, sim
+):
+    config = types.SimpleNamespace(name="pi05_ours", data=types.SimpleNamespace(anchor="command"))
+    sent = []
+
+    class _Policy:
+        def infer(self, obs):
+            sent.append(np.asarray(obs["observation.prev_action"]).copy())
+            end = np.asarray(obs["observation.state"], np.float32) + 0.2
+            end[1] = -1.0  # inside the work zone, so the held joint_2 cap leaves it
+            return {"actions": np.stack([end, end])}
+
+    monkeypatch.setattr(training_config, "get_config", {"pi05_ours": config}.__getitem__)
+    monkeypatch.setattr(policy_config, "create_trained_policy", lambda *args, **kwargs: _Policy())
+    policy = serve_policy.create_policy(
+        serve_policy.Args(policy=serve_policy.Checkpoint(config="pi05_ours", dir="/nvme/ours/1", sim=sim))
+    )
+    state = np.zeros(7, np.float32)
+    state[1] = -1.0
+    for _ in range(2):  # the second at once, long before a robot could have played the first chunk
+        policy.infer({"observation.state": state, "prompt": "pick lego"})
+    last_command = state + 0.2
+    last_command[1] = -1.0
+    np.testing.assert_allclose(sent[1], last_command if sim else state)
+
+
 LEGO = [0.506, 0.697, 0.541, 0.752]  # a simulated brick in a base camera: 0.19% of it
 SPECK = [0.5, 0.5, 0.51, 0.51]
 
