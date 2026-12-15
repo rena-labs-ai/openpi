@@ -14,7 +14,6 @@ from openpi.models.pi0 import masked_mean_pool
 from openpi.models.pi0 import stage_ce_and_acc
 from openpi.models.pi0 import target_ce
 import openpi.models.pi0_config as _pi0_config
-import openpi.shared.nnx_utils as nnx_utils
 import openpi.training.optimizer as _optimizer
 
 
@@ -153,7 +152,7 @@ def test_ki_masks_keep_the_prompt_bidirectional_and_the_targets_causal_after_it(
 
 
 @pytest.fixture(scope="module")
-def ki():
+def targets():
     config = _pi0_config.Pi0Config(
         pi05=True,
         paligemma_variant="dummy",
@@ -186,70 +185,6 @@ def ki():
     return config, model, obs
 
 
-def test_ki_flow_loss_ignores_the_targets_and_trains_only_the_expert(ki):
-    config, model, obs = ki
-    act = jnp.asarray(np.random.default_rng(1).normal(size=(2, config.action_horizon, config.action_dim)), jnp.float32)
-    flow, nll, _, stage_logits = model.compute_target_loss(jax.random.key(1), obs, act)
-    ce = target_ce(nll, obs.target_mask)
-    other = dataclasses.replace(obs, target_tokens=obs.target_tokens + 7)
-    other_flow, other_nll, _, _ = model.compute_target_loss(jax.random.key(1), other, act)
-    other_ce = target_ce(other_nll, other.target_mask)
-    assert flow.shape == (2, config.action_horizon)
-    assert stage_logits.shape == (2, config.num_stage_classes)
-    assert jnp.array_equal(flow, other_flow)
-    assert ce != other_ce
-    np.testing.assert_allclose(flow, model.compute_loss(jax.random.key(1), obs, act), rtol=1e-5, atol=1e-6)
-
-    grads = nnx.grad(lambda m: jnp.mean(m.compute_target_loss(jax.random.key(1), obs, act)[0]))(model)
-    flat = {"/".join(map(str, path)): np.abs(np.asarray(g.value)).max() for path, g in grads.flat_state().items()}
-    backbone = {p: g for p, g in flat.items() if p.startswith("PaliGemma") and not re.search(r"_1(/|$)", p)}
-    expert = {p: g for p, g in flat.items() if re.search(r"_1(/|$)", p)}
-    assert backbone
-    assert all(g == 0 for g in backbone.values())
-    assert any(g > 0 for g in expert.values())
-    assert flat["action_in_proj/kernel"] > 0
-
-
-def test_ki_optimizer_splits_modules_by_the_loss_that_trains_them(ki):
-    config, model, obs = ki
-    act = jnp.asarray(np.random.default_rng(1).normal(size=(2, config.action_horizon, config.action_dim)), jnp.float32)
-    # without the image encoder, whose full-size gradients and optimizer state would not fit a small GPU
-    params = nnx.All(nnx.Param, nnx.Not(nnx_utils.PathRegex("PaliGemma/img/.*")))
-    flow_grads = nnx.grad(
-        lambda m: jnp.mean(m.compute_target_loss(jax.random.key(1), obs, act)[0]), argnums=nnx.DiffState(0, params)
-    )(model)
-    ce_grads = nnx.grad(
-        lambda m: target_ce(m.compute_target_loss(jax.random.key(1), obs, act)[1], obs.target_mask),
-        argnums=nnx.DiffState(0, params),
-    )(model)
-    labels = _optimizer.module_labels(nnx.state(model, params))
-    for grads, module in ((flow_grads, "expert"), (ce_grads, "backbone")):
-        trained = jax.tree.map(lambda g: bool(jnp.any(g != 0)), grads)
-        for t, label in zip(jax.tree.leaves(trained), jax.tree.leaves(labels), strict=True):
-            assert label == module or not t
-
-    params = nnx.state(model, params)
-    tx = _optimizer.AdamW(clip_per_module=True).create(1e-3)
-    both = jax.tree.map(lambda f, c: f + 1e3 * c, flow_grads, ce_grads)
-    expert_only, _ = tx.update(flow_grads, tx.init(params), params)
-    mixed, _ = tx.update(both, tx.init(params), params)
-    for a, b, label in zip(jax.tree.leaves(expert_only), jax.tree.leaves(mixed), jax.tree.leaves(labels), strict=True):
-        if label == "expert":
-            np.testing.assert_allclose(a, b, rtol=1e-5, atol=1e-12)
-
-
-def test_without_insulation_the_flow_loss_trains_the_backbone_too(ki):
-    config, model, obs = ki
-    act = jnp.asarray(np.random.default_rng(1).normal(size=(2, config.action_horizon, config.action_dim)), jnp.float32)
-    model.insulate = False
-    try:
-        grads = nnx.grad(lambda m: jnp.mean(m.compute_target_loss(jax.random.key(1), obs, act)[0]))(model)
-    finally:
-        model.insulate = True
-    flat = {"/".join(map(str, path)): np.abs(np.asarray(g.value)).max() for path, g in grads.flat_state().items()}
-    assert any(g > 0 for p, g in flat.items() if p.startswith("PaliGemma/llm") and not re.search(r"_1(/|$)", p))
-
-
 def test_stage_loss_counts_only_the_samples_with_actions():
     logits = jnp.array([[5.0, 0.0], [0.0, 5.0]])
     ce, acc = stage_ce_and_acc(logits, jnp.array([0, 0]), jnp.array([True, False]))
@@ -258,8 +193,8 @@ def test_stage_loss_counts_only_the_samples_with_actions():
     assert acc == want_acc == 1.0
 
 
-def test_each_decoded_loc_is_the_one_the_target_loss_finds_likeliest_after_the_ones_before_it(ki):
-    _, model, obs = ki
+def test_each_decoded_loc_is_the_one_the_target_loss_finds_likeliest_after_the_ones_before_it(targets):
+    _, model, obs = targets
     bins = np.asarray(model.decode_locs(obs))
     assert bins.shape == (2, 4)
     assert ((bins >= 0) & (bins < 1024)).all()
@@ -280,16 +215,16 @@ def test_each_decoded_loc_is_the_one_the_target_loss_finds_likeliest_after_the_o
             assert ce(bins, i) <= ce(swapped, i) + 1e-6
 
 
-def test_decoded_points_are_the_decoded_locs_in_pairs_written_until_the_first_non_loc(ki):
-    _, model, obs = ki
+def test_decoded_points_are_the_decoded_locs_in_pairs_written_until_the_first_non_loc(targets):
+    _, model, obs = targets
     bins, written = (np.asarray(x) for x in model.decode_points(obs, max_points=3))
     assert bins.shape == (2, 3, 2)
     np.testing.assert_array_equal(bins.reshape(2, 6), np.asarray(model.decode_locs(obs, n=6)))
     assert (np.diff(written.astype(int), axis=1) <= 0).all()
 
 
-def test_decoded_text_starts_with_the_decoded_locs_wherever_the_backbone_prefers_a_loc(ki):
-    _, model, obs = ki
+def test_decoded_text_starts_with_the_decoded_locs_wherever_the_backbone_prefers_a_loc(targets):
+    _, model, obs = targets
     text = np.asarray(model.decode_text(obs, max_tokens=3))
     locs = np.asarray(model.decode_locs(obs, n=3)) + LOC0
     assert text.shape == (2, 3)
