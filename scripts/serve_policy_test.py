@@ -41,11 +41,13 @@ def test_a_field_the_roster_lacks_is_null_and_the_label_falls_back_to_the_id():
 def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one_gets_a_command_anchor(
     monkeypatch, tmp_path
 ):
-    def config(name, anchor):
-        model = types.SimpleNamespace(fake_obs=lambda: name)
-        return types.SimpleNamespace(name=name, data=types.SimpleNamespace(anchor=anchor), model=model)
+    def config(name, data):
+        return types.SimpleNamespace(name=name, data=data, model=types.SimpleNamespace(fake_obs=lambda: name))
 
-    configs = {"pi05_prod": config("pi05_prod", "state"), "pi05_ours": config("pi05_ours", "command")}
+    configs = {
+        "pi05_prod": config("pi05_prod", types.SimpleNamespace()),
+        "pi05_ours": config("pi05_ours", training_config.LeRobotRenaDataConfig(anchor="command")),
+    }
     built, warmed = {}, []
 
     class _Policy:
@@ -81,11 +83,12 @@ def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one
     assert catalog["ours/1"] == {"label": "ours", "delivered_at": None, "task_grammar": None}
 
 
+@pytest.mark.parametrize("record", [False, True])
 @pytest.mark.parametrize("sim", [False, True])
 def test_a_single_command_anchored_checkpoint_gets_its_last_command_by_the_arm_in_sim_and_by_the_clock_on_a_robot(
-    monkeypatch, sim
+    monkeypatch, tmp_path, sim, record
 ):
-    config = types.SimpleNamespace(name="pi05_ours", data=types.SimpleNamespace(anchor="command"))
+    config = types.SimpleNamespace(name="pi05_ours", data=training_config.LeRobotRenaDataConfig(anchor="command"))
     sent = []
 
     class _Policy:
@@ -97,13 +100,16 @@ def test_a_single_command_anchored_checkpoint_gets_its_last_command_by_the_arm_i
 
     monkeypatch.setattr(training_config, "get_config", {"pi05_ours": config}.__getitem__)
     monkeypatch.setattr(policy_config, "create_trained_policy", lambda *args, **kwargs: _Policy())
-    policy = serve_policy.create_policy(
-        serve_policy.Args(policy=serve_policy.Checkpoint(config="pi05_ours", dir="/nvme/ours/1", sim=sim))
+    monkeypatch.setattr(serve_policy.rena_policy.time, "monotonic", lambda: 100.0)
+    monkeypatch.chdir(tmp_path)
+    args = serve_policy.Args(
+        policy=serve_policy.Checkpoint(config="pi05_ours", dir="/nvme/ours/1", sim=sim), record=record
     )
+    robot = serve_policy.create_policy(args).for_connection("10.0.0.2")
     state = np.zeros(7, np.float32)
     state[1] = serve_policy.rena_policy.J2_HELD_MAX - 0.5
     for _ in range(2):
-        policy.infer({"observation.state": state, "prompt": "pick lego"})
+        robot.infer({"observation.state": state, "prompt": "pick lego"})
     last_command = state + 0.2
     last_command[1] = state[1]
     np.testing.assert_allclose(sent[1], last_command if sim else state)

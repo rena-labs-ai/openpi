@@ -141,22 +141,26 @@ def create_default_policy(env: EnvMode, *, default_prompt: str | None = None) ->
 def anchored(
     policy: _base_policy.BasePolicy, train_config: _config.TrainConfig, *, sim: bool
 ) -> _base_policy.BasePolicy:
-    if getattr(train_config.data, "anchor", "state") != "command":
+    if not (isinstance(train_config.data, _config.LeRobotRenaDataConfig) and train_config.data.anchor == "command"):
         return policy
     return rena_policy.CommandAnchor(policy, sim=sim)
 
 
 def create_policy(args: Args) -> _base_policy.BasePolicy:
-    """Create a policy from the given arguments."""
+    """Create a policy from the given arguments, recorded as the model gets each request when args.record."""
+
+    def recorded(policy: _policy.Policy) -> _base_policy.BasePolicy:
+        return _policy.PolicyRecorder(policy, "policy_records") if args.record else policy
+
     match args.policy:
         case Checkpoint():
             train_config = _config.get_config(args.policy.config)
             policy = _policy_config.create_trained_policy(
                 train_config, args.policy.dir, default_prompt=args.default_prompt
             )
-            return anchored(policy, train_config, sim=args.policy.sim)
+            return anchored(recorded(policy), train_config, sim=args.policy.sim)
         case Default():
-            return create_default_policy(args.env, default_prompt=args.default_prompt)
+            return recorded(create_default_policy(args.env, default_prompt=args.default_prompt))
 
 
 def checkpoint_norm_stats(ckpt_dir: str) -> dict:
@@ -426,16 +430,11 @@ def main(args: Args) -> None:
         return
 
     policy = create_policy(args)
-    policy_metadata = policy.metadata
-
-    if args.record:
-        policy = _policy.PolicyRecorder(policy, "policy_records")
-
     server = websocket_policy_server.WebsocketPolicyServer(
         policy=policy,
         host="0.0.0.0",
         port=args.port,
-        metadata=policy_metadata,
+        metadata=policy.metadata,
     )
     server.serve_forever()
 

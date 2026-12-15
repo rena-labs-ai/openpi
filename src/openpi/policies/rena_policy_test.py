@@ -843,7 +843,7 @@ def test_overlap_frames_prompted_with_the_skill_the_scene_is_not_in_have_no_anno
     outs = _drawn(labels, 55, kinds=(0.0, 1.0, 0.0), annotate=True, overlap_s=(0.5, 1.0))
     # the pick skill's clean box at the frame, as the skill prompt gives no box
     assert {(o["prompt"], o["annotation"]) for o in outs} == {
-        (PICK, "Right: <loc0128><loc0102><loc0166><loc0204>"),
+        (PICK, "Right: <loc0128><loc0102><loc0166><loc0204> Left:⟦ none⟧ Wrist:⟦ none⟧"),
         (PLACE, ""),
     }
 

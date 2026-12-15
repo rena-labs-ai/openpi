@@ -931,6 +931,8 @@ def _rena_grounding(
     measured_prompt: the prompt's state shows the measured joints in place of the last command, its actions still
     relative to that command, trained without the recordings whose measured joint 1 does not follow its command
     (rena_joint1_faults_v4.json)."""
+    if pick_tail and sticky:
+        raise ValueError(f"{name}: pick_tail and sticky both move the place skill's start around pick done")
     pantheon = {}
     for d, w in PANTHEON_WEIGHTS.items():
         multi = d in ARGUS_MULTI_CAMERA
