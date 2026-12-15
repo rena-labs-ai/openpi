@@ -1,5 +1,7 @@
+import functools
 import logging
 import os
+import re
 
 import jax
 import numpy as np
@@ -19,13 +21,16 @@ class PaligemmaTokenizer:
         with path.open("rb") as f:
             self._tokenizer = sentencepiece.SentencePieceProcessor(model_proto=f.read())
 
-    def tokenize(self, prompt: str, state: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+    def tokenize(
+        self, prompt: str, state: np.ndarray | None = None, *, drop_state: bool = False
+    ) -> tuple[np.ndarray, np.ndarray]:
         cleaned_text = prompt.strip().replace("_", " ").replace("\n", " ")
         if state is not None:
-            # This is the Pi05 format, where the state is part of the discrete language input.
+            # This is the Pi05 format, where the state is part of the discrete language input. drop_state (state
+            # dropout in training) keeps the format and leaves the state out.
             discretized_state = np.digitize(state, bins=np.linspace(-1, 1, 256 + 1)[:-1]) - 1
-            state_str = " ".join(map(str, discretized_state))
-            full_prompt = f"Task: {cleaned_text}, State: {state_str};\nAction: "
+            state_str = "" if drop_state else ", State: " + " ".join(map(str, discretized_state))
+            full_prompt = f"Task: {cleaned_text}{state_str};\nAction: "
             tokens = self._tokenizer.encode(full_prompt, add_bos=True)
         else:
             # This is the Pi0 format, where the state is part of the continuous action expert input.
@@ -137,6 +142,71 @@ class FASTTokenizer:
         if isinstance(tokens, list):
             tokens = np.array(tokens)
         return self._paligemma_tokenizer.vocab_size() - 1 - self._fast_skip_tokens - tokens
+
+
+# PaliGemma's first <loc> token; its 1024 <loc> and 128 <seg> tokens end the vocabulary.
+LOC_TOKENS_START = 256_000
+
+
+def ki_fast_ids(ids: np.ndarray) -> np.ndarray:
+    """FAST ids to PaliGemma ids and back, as knowledge insulation places them: just below the <loc> tokens, which box
+    targets use."""
+    return LOC_TOKENS_START - 1 - np.asarray(ids)
+
+
+# An annotation's span between these is seen by the target tokens after it but not trained on: what a label leaves
+# unknown ("Left:⟦ none⟧", a camera no one checked), written where the target's format needs a value.
+NO_LOSS_START, NO_LOSS_END = "⟦", "⟧"
+
+
+class KITargetTokenizer:
+    """Knowledge insulation's targets for the backbone after the prompt: the annotation text ending in a newline, where
+    annotation decoding stops, then the action chunk's tokens from the universal FAST tokenizer, mapped to PaliGemma
+    ids just below <loc0000>, and the end of sequence. The annotation's NO_LOSS_START ... NO_LOSS_END spans are
+    tokenized without the markers and left out of the loss mask."""
+
+    def __init__(self, max_len: int, fast_tokenizer_path: str = "physical-intelligence/fast"):
+        self._max_len = max_len
+        path = download.maybe_download("gs://big_vision/paligemma_tokenizer.model", gs={"token": "anon"})
+        with path.open("rb") as f:
+            self._tokenizer = sentencepiece.SentencePieceProcessor(model_proto=f.read())
+        self._fast_tokenizer_path = fast_tokenizer_path
+        self.end_of_annotation = self._tokenizer.piece_to_id("\n")
+
+    @functools.cached_property
+    def _fast_tokenizer(self):
+        return AutoProcessor.from_pretrained(self._fast_tokenizer_path, trust_remote_code=True)
+
+    def tokenize(self, annotation: str | None, actions: np.ndarray | None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Target tokens [max_len], their mask, and the mask of those trained on."""
+        tokens, trained = [], []
+        # an empty annotation with no actions after it has nothing to teach, not even where it ends
+        if not (annotation is None or (not annotation and actions is None)):
+            # pieces alternate outside and inside the spans; a span must start and end where the whole text's tokens
+            # do, as " none" after "Left:" does
+            for i, piece in enumerate(re.split(f"[{NO_LOSS_START}{NO_LOSS_END}]", annotation)):
+                ids = self._tokenizer.encode(piece)
+                tokens += ids
+                trained += [i % 2 == 0] * len(ids)
+            tokens.append(self.end_of_annotation)
+            trained.append(True)
+        if actions is not None:
+            fast = [*self.fast_ids(actions).tolist(), self._tokenizer.eos_id()]
+            tokens += fast
+            trained += [True] * len(fast)
+        if len(tokens) > self._max_len:
+            logging.warning(f"Target length ({len(tokens)}) exceeds max_target_len ({self._max_len}), truncating.")
+            tokens, trained = tokens[: self._max_len], trained[: self._max_len]
+        pad = self._max_len - len(tokens)
+        return (
+            np.asarray(tokens + [0] * pad),
+            np.arange(self._max_len) < len(tokens),
+            np.asarray(trained + [False] * pad),
+        )
+
+    def fast_ids(self, actions: np.ndarray) -> np.ndarray:
+        """An action chunk [horizon, dim] as PaliGemma ids."""
+        return ki_fast_ids(self._fast_tokenizer(actions[None])[0])
 
 
 ###########################################################################

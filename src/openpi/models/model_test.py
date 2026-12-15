@@ -37,6 +37,14 @@ def test_task_stage_survives_preprocess():
     assert int(np.asarray(out.task_stage)[0]) == 2
 
 
+def test_the_target_loss_mask_reaches_the_model_beside_the_target_mask():
+    masks = {"target_mask": np.array([[True, True, False]]), "target_loss_mask": np.array([[True, False, False]])}
+    obs = _model.Observation.from_dict(_min_obs_dict(**masks))
+    out = _model.preprocess_observation(jax.random.key(0), obs, train=False, image_keys=["base_0_rgb"])
+    assert np.asarray(out.target_mask).tolist() == [[True, True, False]]
+    assert np.asarray(out.target_loss_mask).tolist() == [[True, False, False]]
+
+
 def test_pi0_model():
     key = jax.random.key(0)
     config = pi0_config.Pi0Config()
