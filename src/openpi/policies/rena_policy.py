@@ -216,6 +216,12 @@ class AutolabelPrompt(transforms.DataTransformFn):
     # Each camera's chance of having its box left out of a box prompt, as a grounder misses the target on some
     # cameras; at least one camera keeps its box.
     box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    # A pick-and-place recording's pick prompt as production's pick episode has it, an episode cut pick_tail_s after
+    # pick done: the pick and the place prompt drawn alike in that tail, and every pick-prompted action chunk holding
+    # the tail's last action from there on, as LeRobot pads an episode's chunks with its last action.
+    pick_tail_s: float = 0.0
+    # The steps of the action sequence before the frame (DataConfig.action_lookback).
+    action_lookback: int = 0
 
     def __post_init__(self):
         if unknown := set(self.tasks) - set(TASKS):
@@ -268,8 +274,10 @@ class AutolabelPrompt(transforms.DataTransformFn):
         episode, frame = int(data.pop("episode_index")), int(data.pop("frame_index"))
         # fresh entropy by default: DataLoader workers share numpy's global seed
         rng = np.random.default_rng(None if self.seed is None else (self.seed, episode, frame))
+        pick_tail = None
         if (rec := self._records.get(episode)) is not None:
-            text, boxes = sample(rec, frame, rng, self.mix)
+            commanded, pick_tail = self._in_pick_tail(rec, frame, rng)
+            text, boxes = sample(commanded, frame, rng, self.mix)
             boxes = self._dropped(boxes, rng)
             if self.boxes_in == "text":
                 data["prompt"] = with_boxes(text, boxes, rec["image_sizes"], self.mix.input_px)
@@ -281,17 +289,35 @@ class AutolabelPrompt(transforms.DataTransformFn):
             # the instruction's names as often as the prompts use them, drawn after the prompt's so those stay as they were
             names = class_names(rec) if rec is not None and rng.random() < self.mix.class_names else None
             data["annotation"] = (
-                "" if rec is None else annotation(rec, frame, boxes=not boxes, names=names, prompt=text)
+                ""
+                if rec is None or commanded is not rec  # a pick prompt in the tail, where the labels say place
+                else annotation(rec, frame, boxes=not boxes, names=names, prompt=text)
             )
         data["drop_state"] = bool(rng.random() < self.state_dropout)
         if self.annotate and self.state_in_prompt and not data["drop_state"]:
             data["annotation"] = ""
         # drawn after the prompt's, the annotation's and the state's, so those stay as they were
+        if pick_tail is not None and "actions" in data and _prompts_pick(text):
+            data["actions"] = _held_after(data["actions"], frame - self.action_lookback, pick_tail.stop - 1)
         if rec is not None and self.pick_when_holding and rng.random() < self.pick_when_holding:
             data |= self._picking_while_holding(rec, frame, rng)
         if rec is not None and self.tasks and not data.get("stage_only"):
             data |= self._task(rec, frame, rng)
         return data
+
+    def _in_pick_tail(self, rec: dict, frame: int, rng: np.random.Generator) -> tuple[dict, range | None]:
+        """The labels the frame's prompt is drawn from, and the pick tail of a pick-and-place recording (pick done
+        to pick_tail_s after it) when pick_tail_s is set: a frame in the tail drawn to be prompted with the pick skill
+        has the place skill start after it."""
+        by = {sk["name"]: sk for sk in rec["skills"]}
+        pick, place = by.get("pick"), by.get("place")
+        if not self.pick_tail_s or pick is None or place is None:
+            return rec, None
+        tail = range(pick["done"], pick["done"] + round(self.pick_tail_s * rec["fps"]))
+        if frame not in tail or rng.random() < 0.5:
+            return rec, tail
+        skills = [sk | {"start": frame + 1} if sk["name"] == "place" else sk for sk in rec["skills"]]
+        return rec | {"skills": skills}, tail
 
     def _task(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
         """The frame as the grounding task drawn for it: a language target alone, with the state left out of the
@@ -326,6 +352,23 @@ class AutolabelPrompt(transforms.DataTransformFn):
         if self.boxes_in == "text":
             return out | {"prompt": with_boxes(text, boxes, rec["image_sizes"], self.mix.input_px)}
         return out | {"prompt": text, "target_boxes": boxes}
+
+
+def _held_after(actions: np.ndarray, first: int, last: int) -> np.ndarray:
+    """The action sequence starting at frame ``first``, its steps after frame ``last`` repeating that frame's."""
+    actions = np.array(actions)
+    keep = last - first + 1
+    if keep < len(actions):
+        actions[keep:] = actions[keep - 1]
+    return actions
+
+
+def _prompts_pick(text: str) -> bool:
+    from rena_task_grammar import FORM_PICK
+    from rena_task_grammar import parse
+
+    parts = parse(text)
+    return parts is not None and parts.form == FORM_PICK
 
 
 # Frames either side of an inventory moment (0.5 fps) whose boxes still stand for where its object is.
