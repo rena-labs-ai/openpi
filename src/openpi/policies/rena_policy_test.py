@@ -276,6 +276,19 @@ def test_swap_never_asks_for_the_episodes_own_object_whatever_camera_sees_it(tmp
         assert _tasked(labels, {"detect": 1.0}, (100,), seed)[100]["prompt"] == "detect White Plush Lamb Toy"
 
 
+def test_swap_asks_for_an_inventory_object_in_a_drawer_episode_whose_skill_names_no_object(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    rec = _labels()
+    track = rec["skills"][0]["track"]
+    rec["skills"] = [
+        {"name": "open", "start": 0, "done": 60, "container": "top drawer", "track": track, "deploy": track}
+    ]
+    labels = tmp_path / "autolabel.jsonl"
+    labels.write_text(json.dumps(rec) + "\n")
+    _inventory(labels)
+    assert _tasked(labels, {"swap": 1.0}, (3,))[3]["prompt"] == "pick red ball"
+
+
 def test_detect_asks_for_an_object_near_an_inventory_moment_and_targets_its_box_on_each_camera(tmp_path):
     pytest.importorskip("autolabel_prompts")
     labels = _held_labels(tmp_path)

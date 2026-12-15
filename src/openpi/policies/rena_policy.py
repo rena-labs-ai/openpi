@@ -505,7 +505,7 @@ def swap_task(rec: dict, moments: list[dict], frame: int, rng: np.random.Generat
     target is boxed at the frame, any box over it (IoU over a half: the same object named otherwise)."""
     from autolabel_prompts import skill_text
 
-    own = {sk["object"].lower() for sk in rec["skills"]}
+    own = {sk["object"].lower() for sk in rec["skills"] if "object" in sk}
     pick = next((sk for sk in rec["skills"] if sk["name"] == "pick"), None)
     target = skill_boxes(pick, frame) if pick is not None else {}
     others = [
