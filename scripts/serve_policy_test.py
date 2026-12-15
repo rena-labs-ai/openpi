@@ -83,6 +83,58 @@ def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one
     assert catalog["ours/1"] == {"label": "ours", "delivered_at": None, "task_grammar": None}
 
 
+def test_a_model_set_entry_asking_for_named_boxes_is_also_served_with_gemini_naming_and_boxing_its_target(
+    monkeypatch, tmp_path
+):
+    config = types.SimpleNamespace(
+        name="pi05_ours",
+        data=training_config.LeRobotRenaDataConfig(anchor="command", boxes_in="image"),
+        model=types.SimpleNamespace(fake_obs=lambda: None),
+    )
+    locates, got = [], []
+
+    def gemini_locate(boxes_dir, *, min_box_area, named):
+        locates.append(named)
+        return lambda images, command, what: ({"image_0": [0.1, 0.1, 0.2, 0.2]}, "red lego brick")
+
+    class _Policy:
+        def warm(self, obs):
+            pass
+
+        def infer(self, obs):
+            got.append((obs["prompt"], obs["target_boxes"]["image_0"]))
+            return {"actions": np.zeros((2, 7), np.float32)}
+
+    monkeypatch.setattr(training_config, "get_config", {"pi05_ours": config}.__getitem__)
+    monkeypatch.setattr(policy_config, "create_trained_policy", lambda *args, **kwargs: _Policy())
+    monkeypatch.setattr(serve_policy, "checkpoint_norm_stats", lambda ckpt_dir: None)
+    monkeypatch.setattr(serve_policy, "gemini_locate", gemini_locate)
+    roster = tmp_path / "models.json"
+    roster.write_text(
+        json.dumps(
+            {
+                "default": "ours/1",
+                "models": [
+                    {"id": "ours/1", "dir": "/nvme/ours/1", "label": "ours", "box_names": True},
+                    {"id": "ours/2", "dir": "/nvme/ours/2", "box_names": True},
+                ],
+            }
+        )
+    )
+    args = serve_policy.Args(policy=serve_policy.ModelSet(config="pi05_ours", roster=str(roster)))
+    policies, _, catalog = serve_policy.create_model_set(args)
+    assert sorted(policies) == ["ours/1", "ours/1+box_names", "ours/2", "ours/2+box_names"]
+    assert locates == [True]
+    assert catalog["ours/1+box_names"]["label"] == "ours+box_names"
+    images = {
+        f"observation.images.{cam}": np.zeros((4, 4, 3), np.uint8) for cam in serve_policy.rena_policy.CAMERAS.values()
+    }
+    policies["ours/1+box_names"].for_connection("10.0.0.2").infer(
+        {**images, "observation.state": np.zeros(7, np.float32), "prompt": "pick lego"}
+    )
+    assert got == [("pick red lego brick", [0.1, 0.1, 0.2, 0.2])]
+
+
 @pytest.mark.parametrize("record", [False, True])
 @pytest.mark.parametrize("sim", [False, True])
 def test_a_single_command_anchored_checkpoint_gets_its_last_command_by_the_arm_in_sim_and_by_the_clock_on_a_robot(

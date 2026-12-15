@@ -72,13 +72,18 @@ class Roster:
 class ModelSet:
     """Load several checkpoints of one training config from a models.json
     roster: {"models": [{"id", "label", "delivered_at", "task_grammar", "dir"}, ...],
-    "default": "<id>"}; an entry may name its own training config ("config").
+    "default": "<id>"}; an entry may name its own training config ("config") and ask for box variants as a Roster
+    entry does ("boxes": true serves "<id>+boxes", and so on).
     The model is selected per connection (ws path /m/<id>)."""
 
     # Training config name of every checkpoint in the set whose entry names none.
     config: str
     # Path to the models.json roster.
     roster: str
+    # Where each Gemini answer is kept, with the frames it saw.
+    boxes_dir: str = "boxes"
+    # host:port of rena-autolabel's track_server, for entries with "trackedboxes" or "tracked_box_names".
+    tracker: str | None = None
     # The client is a simulator, which plays chunks at its own pace: CommandAnchor goes by the arm, not the clock.
     sim: bool = False
 
@@ -179,6 +184,7 @@ def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], st
     roster = json.loads(pathlib.Path(args.policy.roster).read_text())
     policies: dict[str, _base_policy.BasePolicy] = {}
     catalog: dict[str, dict] = {}
+    variants = box_variants(args.policy.boxes_dir, args.policy.tracker, sim=args.policy.sim)
     for m in roster["models"]:
         train_config = _config.get_config(m.get("config", args.policy.config))
         logging.info("Loading model %s (%s) from %s", m["id"], train_config.name, m["dir"])
@@ -190,8 +196,15 @@ def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], st
         )
         if m["id"] == roster["default"]:
             warm_default(policy, m["id"], train_config)
-        policies[m["id"]] = anchored(policy, train_config, sim=args.policy.sim)
-        catalog[m["id"]] = catalog_fields(m)
+
+        def served(mid: str, policy=policy, train_config=train_config) -> _base_policy.BasePolicy:
+            return anchored(policy, train_config, sim=args.policy.sim)
+
+        policies[m["id"]] = served(m["id"])
+        catalog[m["id"]] = fields = catalog_fields(m)
+        for vid, variant in variants(m, served, train_config).items():
+            policies[vid] = variant
+            catalog[vid] = {**fields, "label": fields["label"] + vid.removeprefix(m["id"])}
     return policies, roster["default"], catalog
 
 
@@ -227,9 +240,7 @@ def create_roster(
     that compiled would outlast the client's ping timeout), and the default id."""
     doc = json.loads(pathlib.Path(roster.path).read_text())
     policies = {}
-    locate = None
-    named_locate = None
-    tracker = None
+    variants = box_variants(roster.boxes_dir, roster.tracker, sim=roster.sim)
 
     def recorded(policy: _policy.Policy, mid: str) -> _base_policy.BasePolicy:
         return _policy.PolicyRecorder(policy, f"{roster.record_dir}/{mid}") if roster.record_dir else policy
@@ -245,39 +256,57 @@ def create_roster(
         served(m["id"]).infer(rena_policy.make_rena_example())
         logging.info("Loaded %s (%s) from %s", m["id"], m["config"], m["dir"])
         policies[m["id"]] = served(m["id"])
-        for kind, wrist_first, tracked, named in (
-            ("boxes", False, False, False),
-            ("wristboxes", True, False, False),
-            ("namelessboxes", True, False, False),
-            ("trackedboxes", True, True, False),
-            ("box_names", False, False, True),
-            ("tracked_box_names", True, True, True),
-        ):
-            if m.get(kind):
-                min_box_area = SIM_MIN_BOX_AREA if roster.sim else MIN_BOX_AREA
-                if named:
-                    named_locate = named_locate or gemini_locate(
-                        pathlib.Path(roster.boxes_dir), min_box_area=min_box_area, named=True
-                    )
-                else:
-                    locate = locate or gemini_locate(pathlib.Path(roster.boxes_dir), min_box_area=min_box_area)
-                if tracked and tracker is None:
-                    if roster.tracker is None:
-                        raise ValueError(f"{m['id']} asks for trackedboxes, but the roster has no tracker address")
-                    from track_server import TrackerClient
-
-                    tracker = TrackerClient(roster.tracker)
-                policies[f"{m['id']}+{kind}"] = rena_policy.StaticBoxes(
-                    served(f"{m['id']}+{kind}"),
-                    named_locate if named else locate,
-                    train_config.data.boxes_in,
-                    wrist_first=wrist_first,
-                    wrist_tracker=tracker if tracked else None,
-                    sim=roster.sim,
-                    nameless=kind == "namelessboxes",
-                    named=named,
-                )
+        policies.update(variants(m, served, train_config))
     return policies, doc["default"]
+
+
+# A box variant's (wrist_first, tracked, named), by the roster key that asks for it (see Roster).
+BOX_KINDS = {
+    "boxes": (False, False, False),
+    "wristboxes": (True, False, False),
+    "namelessboxes": (True, False, False),
+    "trackedboxes": (True, True, False),
+    "box_names": (False, False, True),
+    "tracked_box_names": (True, True, True),
+}
+
+
+def box_variants(boxes_dir: str, tracker: str | None, *, sim: bool):
+    """(entry, served, train_config) -> the entry's box variants by id, "<id>+<kind>" for each BOX_KINDS key it sets,
+    each a StaticBoxes over served("<id>+<kind>"). The Gemini locates and the tracker client are made on first use and
+    shared by every entry."""
+    min_box_area = SIM_MIN_BOX_AREA if sim else MIN_BOX_AREA
+    locates = {}
+    client = None
+
+    def variants(m: dict, served, train_config) -> dict[str, _base_policy.BasePolicy]:
+        nonlocal client
+        out = {}
+        for kind, (wrist_first, tracked, named) in BOX_KINDS.items():
+            if not m.get(kind):
+                continue
+            if named not in locates:
+                locates[named] = gemini_locate(pathlib.Path(boxes_dir), min_box_area=min_box_area, named=named)
+            if tracked and client is None:
+                if tracker is None:
+                    raise ValueError(f"{m['id']} asks for {kind}, but there is no tracker address")
+                from track_server import TrackerClient
+
+                client = TrackerClient(tracker)
+            vid = f"{m['id']}+{kind}"
+            out[vid] = rena_policy.StaticBoxes(
+                served(vid),
+                locates[named],
+                train_config.data.boxes_in,
+                wrist_first=wrist_first,
+                wrist_tracker=client if tracked else None,
+                sim=sim,
+                nameless=kind == "namelessboxes",
+                named=named,
+            )
+        return out
+
+    return variants
 
 
 # A Gemini box smaller than this share of its image is a speck, not the target: a replay got an 8 px wrist box on an
