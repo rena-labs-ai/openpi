@@ -90,29 +90,33 @@ def test_a_model_set_entry_asking_for_named_boxes_is_also_served_with_gemini_nam
         data=training_config.LeRobotRenaDataConfig(anchor="command", boxes_in="image"),
         model=types.SimpleNamespace(fake_obs=lambda: None),
     )
-    locates, got = [], []
+    made = iter(["ours/1", "ours/2"])
+    locates, got, warmed = [], [], []
 
     def gemini_locate(boxes_dir, *, min_box_area, named):
         locates.append(named)
         return lambda images, command, what: ({"image_0": [0.1, 0.1, 0.2, 0.2]}, "red lego brick")
 
     class _Policy:
+        def __init__(self, ckpt):
+            self.ckpt = ckpt
+
         def warm(self, obs):
-            pass
+            warmed.append(self.ckpt)
 
         def infer(self, obs):
             got.append((obs["prompt"], obs["target_boxes"]["image_0"]))
             return {"actions": np.zeros((2, 7), np.float32)}
 
     monkeypatch.setattr(training_config, "get_config", {"pi05_ours": config}.__getitem__)
-    monkeypatch.setattr(policy_config, "create_trained_policy", lambda *args, **kwargs: _Policy())
+    monkeypatch.setattr(policy_config, "create_trained_policy", lambda *args, **kwargs: _Policy(next(made)))
     monkeypatch.setattr(serve_policy, "checkpoint_norm_stats", lambda ckpt_dir: None)
     monkeypatch.setattr(serve_policy, "gemini_locate", gemini_locate)
     roster = tmp_path / "models.json"
     roster.write_text(
         json.dumps(
             {
-                "default": "ours/1",
+                "default": "ours/2+box_names",
                 "models": [
                     {"id": "ours/1", "dir": "/nvme/ours/1", "label": "ours", "box_names": True},
                     {"id": "ours/2", "dir": "/nvme/ours/2", "box_names": True},
@@ -121,8 +125,10 @@ def test_a_model_set_entry_asking_for_named_boxes_is_also_served_with_gemini_nam
         )
     )
     args = serve_policy.Args(policy=serve_policy.ModelSet(config="pi05_ours", roster=str(roster)))
-    policies, _, catalog = serve_policy.create_model_set(args)
+    policies, default, catalog = serve_policy.create_model_set(args)
     assert sorted(policies) == ["ours/1", "ours/1+box_names", "ours/2", "ours/2+box_names"]
+    assert default == "ours/2+box_names"
+    assert warmed == ["ours/2"]
     assert locates == [True]
     assert catalog["ours/1+box_names"]["label"] == "ours+box_names"
     images = {

@@ -196,17 +196,18 @@ def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], st
             default_prompt=args.default_prompt,
             norm_stats=checkpoint_norm_stats(m["dir"]),
         )
-        if m["id"] == roster["default"]:
-            warm_default(policy, m["id"], train_config)
 
         def served(mid: str, policy=policy, train_config=train_config) -> _base_policy.BasePolicy:
             return anchored(policy, train_config, sim=args.policy.sim)
 
         policies[m["id"]] = served(m["id"])
         catalog[m["id"]] = fields = catalog_fields(m)
-        for vid, variant in variants(m, served, train_config).items():
+        boxed = variants(m, served, train_config)
+        for vid, variant in boxed.items():
             policies[vid] = variant
             catalog[vid] = {**fields, "label": fields["label"] + vid.removeprefix(m["id"])}
+        if roster["default"] in (m["id"], *boxed):
+            warm_default(policy, roster["default"], train_config)
     return policies, roster["default"], catalog
 
 
