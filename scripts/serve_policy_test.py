@@ -92,7 +92,7 @@ def test_a_single_command_anchored_checkpoint_gets_its_last_command_by_the_arm_i
         def infer(self, obs):
             sent.append(np.asarray(obs["observation.prev_action"]).copy())
             end = np.asarray(obs["observation.state"], np.float32) + 0.2
-            end[1] = -1.0  # inside the work zone, so the held joint_2 cap leaves it
+            end[1] = obs["observation.state"][1]
             return {"actions": np.stack([end, end])}
 
     monkeypatch.setattr(training_config, "get_config", {"pi05_ours": config}.__getitem__)
@@ -101,11 +101,11 @@ def test_a_single_command_anchored_checkpoint_gets_its_last_command_by_the_arm_i
         serve_policy.Args(policy=serve_policy.Checkpoint(config="pi05_ours", dir="/nvme/ours/1", sim=sim))
     )
     state = np.zeros(7, np.float32)
-    state[1] = -1.0
-    for _ in range(2):  # the second at once, long before a robot could have played the first chunk
+    state[1] = serve_policy.rena_policy.J2_HELD_MAX - 0.5
+    for _ in range(2):
         policy.infer({"observation.state": state, "prompt": "pick lego"})
     last_command = state + 0.2
-    last_command[1] = -1.0
+    last_command[1] = state[1]
     np.testing.assert_allclose(sent[1], last_command if sim else state)
 
 

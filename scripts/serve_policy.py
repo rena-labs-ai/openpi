@@ -141,8 +141,6 @@ def create_default_policy(env: EnvMode, *, default_prompt: str | None = None) ->
 def anchored(
     policy: _base_policy.BasePolicy, train_config: _config.TrainConfig, *, sim: bool
 ) -> _base_policy.BasePolicy:
-    """The policy through CommandAnchor when its config anchors actions on the last command, which rena's clients don't
-    send."""
     if getattr(train_config.data, "anchor", "state") != "command":
         return policy
     return rena_policy.CommandAnchor(policy, sim=sim)
@@ -173,9 +171,7 @@ def checkpoint_norm_stats(ckpt_dir: str) -> dict:
 
 
 def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], str, dict[str, dict]]:
-    """(policies, default id, catalog fields per id) from a models.json roster. An entry with "config" is built from
-    that training config instead of the set's, and one whose config anchors actions on the last command gets it from
-    CommandAnchor, as rena's clients don't send it."""
+    """(policies, default id, catalog fields per id) from a models.json roster."""
     roster = json.loads(pathlib.Path(args.policy.roster).read_text())
     policies: dict[str, _base_policy.BasePolicy] = {}
     catalog: dict[str, dict] = {}
