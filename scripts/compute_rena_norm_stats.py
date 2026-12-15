@@ -58,6 +58,7 @@ def cache_key(config: _config.TrainConfig, data_config: _config.DataConfig, file
         "lookback": data_config.action_lookback,
         "anchor": factory.anchor,
         "action_norm": factory.action_norm,
+        "prompt_state": factory.prompt_state,
         "fast": fast_stats(config),
         "code": [
             pathlib.Path(__file__).read_text(),
@@ -75,19 +76,22 @@ def fast_stats(config: _config.TrainConfig) -> bool:
 
 def compute(config: _config.TrainConfig, data_config: _config.DataConfig, files: list[pathlib.Path]) -> dict:
     factory = config.data
-    states, actions = [], []
+    states, actions, measured = [], [], []
     for f in files:
         episode = pd.read_parquet(f, columns=["observation.state", "action"])
         s, a = np.stack(episode["observation.state"]), np.stack(episode["action"])
         st, ac = model_view(s, chunks(s, a, config.model.action_horizon, data_config.action_lookback), factory.anchor)
         states.append(st)
         actions.append(ac)
+        measured.append(s)
     state, action = np.concatenate(states), np.concatenate(actions)
     per_step = factory.action_norm == "per_timestep"
     norm = {
         "state": stats(state, 0),
         "actions": stats(action, 0) if per_step else stats(action.reshape(-1, action.shape[-1]), 0),
     }
+    if factory.prompt_state == "measured":  # the prompt's state is the measured joints, as recorded
+        norm["prompt_state"] = stats(np.concatenate(measured), 0)
     if fast_stats(config):
         norm["fast_actions"] = stats(action.reshape(-1, action.shape[-1]), 0)
     print(f"{len(states)} episodes, {len(state)} frames, actions {action.shape[1:]} ({factory.action_norm})")

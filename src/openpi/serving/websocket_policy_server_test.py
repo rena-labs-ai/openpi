@@ -7,6 +7,7 @@ from typing import ClassVar
 from openpi_client import msgpack_numpy
 import pytest
 import websockets
+from websockets.protocol import State
 
 from openpi.serving.websocket_policy_server import _PROBE
 from openpi.serving.websocket_policy_server import _ROBOT
@@ -122,6 +123,7 @@ class _Socket:
     def __init__(self, requests):
         self._requests = list(requests)
         self.sent = []
+        self.state = State.OPEN
 
     async def recv(self):
         if not self._requests:
@@ -310,3 +312,82 @@ def test_healthz_advertises_robot_first():
     _, body = server._process_request(_Connection(), _Request("/healthz"))  # noqa: SLF001
 
     assert json.loads(body)["robot_first"] is True
+
+
+def test_each_connection_to_a_model_gets_its_own_copy_of_a_policy_with_client_state():
+    class _PerClient:
+        metadata: ClassVar[dict] = {}
+
+        def __init__(self, copies=None):
+            self.copies, self.calls = copies if copies is not None else [], 0
+
+        def for_connection(self, client):
+            self.copies.append(_PerClient(self.copies))
+            return self.copies[-1]
+
+        def infer(self, obs):
+            self.calls += 1
+            return {"actions": [0.0]}
+
+    policy = _PerClient()
+    server = WebsocketPolicyServer(policies={DEFAULT: policy}, default=DEFAULT)
+    _replies(server, [{"x": 1}, {"x": 2}])
+    _replies(server, [{"x": 3}])
+    assert [c.calls for c in policy.copies] == [2, 1]
+    assert policy.calls == 0
+
+
+class _SlowPrepare:
+    """Waits in prepare, as a trial's first request waits for Gemini, when the request asks to."""
+
+    metadata: ClassVar[dict] = {}
+
+    def __init__(self):
+        self.entered, self.release, self.calls = threading.Event(), threading.Event(), 0
+
+    def prepare(self, obs):
+        if obs.get("slow"):
+            self.entered.set()
+            assert self.release.wait(5)
+        return obs
+
+    def infer(self, obs):
+        self.calls += 1
+        return {"actions": [0.0]}
+
+
+def test_a_request_waiting_in_prepare_holds_up_no_other_connection():
+    policy = _SlowPrepare()
+    server = WebsocketPolicyServer(policy=policy, port=0)
+
+    async def scenario():
+        slow = asyncio.ensure_future(server._handler(_Socket([{"slow": True}])))  # noqa: SLF001
+        assert await asyncio.to_thread(policy.entered.wait, 5)
+        quick = _Socket([{"slow": False}])
+        await asyncio.wait_for(server._handler(quick), 5)  # noqa: SLF001
+        answered_while_waiting = len(quick.sent) - 1
+        policy.release.set()
+        await slow
+        return answered_while_waiting
+
+    assert asyncio.run(scenario()) == 1
+    assert policy.calls == 2
+
+
+def test_a_queued_request_whose_client_gave_up_is_skipped():
+    policy = _CountingPolicy()
+    server = WebsocketPolicyServer(policy=policy, port=0)
+    release = _occupy_worker(server)
+    socket = _Socket([{"prompt": "p"}])
+
+    async def scenario():
+        handler = asyncio.ensure_future(server._handler(socket))  # noqa: SLF001
+        while server._in_flight == 0:  # noqa: SLF001
+            await asyncio.sleep(0.01)
+        socket.state = State.CLOSED
+        release.set()
+        await asyncio.wait_for(handler, 5)
+
+    asyncio.run(scenario())
+    assert policy.calls == 0
+    assert len(socket.sent) == 1

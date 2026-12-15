@@ -1,4 +1,5 @@
 import dataclasses
+import datetime
 import enum
 import json
 import logging
@@ -7,10 +8,13 @@ import socket
 import time
 
 import jax
+import numpy as np
+from openpi_client import base_policy as _base_policy
 import tyro
 
 from openpi.policies import policy as _policy
 from openpi.policies import policy_config as _policy_config
+from openpi.policies import rena_policy
 from openpi.serving import websocket_policy_server
 from openpi.training import checkpoints as _checkpoints
 from openpi.training import config as _config
@@ -33,6 +37,33 @@ class Checkpoint:
     config: str
     # Checkpoint directory (e.g., "checkpoints/pi0_aloha_sim/exp/10000").
     dir: str
+
+
+@dataclasses.dataclass
+class Roster:
+    """Serve several rena policies at once, each built from the training config it was trained with, for a client to
+    choose by id (see WebsocketPolicyServer). A JSON file:
+    {"default": id, "models": [{"id": "<exp>/<step>", "config": "pi05_rena_full", "dir": "<checkpoint dir>"}, ...]}
+    A model with "boxes": true is also served as "<id>+boxes": its pick and place prompts get the target's box from
+    Gemini once per trial (rena_policy.StaticBoxes, gemini_locate), which needs rena-autolabel's autolabel folder
+    importable and GEMINI_API_KEY set; with "wristboxes": true it is also served as "<id>+wristboxes", whose first
+    request of a trial gets the wrist camera's box too, with "namelessboxes": true as "<id>+namelessboxes", which is
+    "+wristboxes" with the target's name left out of the prompt the model gets ("pick object"), and with
+    "trackedboxes": true as "<id>+trackedboxes", whose later requests get the wrist box SAM tracks through the robot's
+    wrist stream (Roster.tracker), and with "box_names": true as "<id>+box_names", which is "+boxes" with the target
+    called by the name Gemini gives for what it boxed, in the same answer as its boxes (gemini_locate named), and with
+    "tracked_box_names": true as "<id>+tracked_box_names", which is "+trackedboxes" with the target named that way."""
+
+    path: str
+    # Where each Gemini answer is kept, with the frames it saw.
+    boxes_dir: str = "boxes"
+    # If set, every request each id answers is recorded in <record_dir>/<id>/ as the model got it, boxes included.
+    record_dir: str | None = None
+    # host:port of rena-autolabel's track_server, for models with "trackedboxes" or "tracked_box_names".
+    tracker: str | None = None
+    # The client is rena-sim: chunks play at the simulator's pace, so CommandAnchor and StaticBoxes go by the arm, not
+    # the clock.
+    sim: bool = False
 
 
 @dataclasses.dataclass
@@ -70,7 +101,7 @@ class Args:
     record: bool = False
 
     # Specifies how to load the policy. If not provided, the default policy for the environment will be used.
-    policy: Checkpoint | ModelSet | Default = dataclasses.field(default_factory=Default)
+    policy: Checkpoint | ModelSet | Roster | Default = dataclasses.field(default_factory=Default)
 
 
 # Default checkpoints that should be used for each environment.
@@ -170,12 +201,204 @@ def warm_default(policy: _policy.Policy, model_id: str, train_config) -> None:
         logging.info("Warmed %s in %.0fs", model_id, time.monotonic() - started)
 
 
+def create_roster(
+    roster: Roster, *, default_prompt: str | None = None
+) -> tuple[dict[str, _base_policy.BasePolicy], str]:
+    """The roster's policies by id, each compiled on a client-shaped request before serving starts (a first request
+    that compiled would outlast the client's ping timeout), and the default id."""
+    doc = json.loads(pathlib.Path(roster.path).read_text())
+    policies = {}
+    locate = None
+    named_locate = None
+    tracker = None
+
+    def recorded(policy: _policy.Policy, mid: str) -> _base_policy.BasePolicy:
+        return _policy.PolicyRecorder(policy, f"{roster.record_dir}/{mid}") if roster.record_dir else policy
+
+    for m in doc["models"]:
+        train_config = _config.get_config(m["config"])
+        policy = _policy_config.create_trained_policy(train_config, m["dir"], default_prompt=default_prompt)
+
+        def served(mid: str, policy=policy, anchor=train_config.data.anchor) -> _base_policy.BasePolicy:
+            # each id its own anchor: a robot's trial runs on one id
+            if anchor != "command":
+                return recorded(policy, mid)
+            return rena_policy.CommandAnchor(recorded(policy, mid), sim=roster.sim)
+
+        served(m["id"]).infer(rena_policy.make_rena_example())
+        logging.info("Loaded %s (%s) from %s", m["id"], m["config"], m["dir"])
+        policies[m["id"]] = served(m["id"])
+        for kind, wrist_first, tracked, named in (
+            ("boxes", False, False, False),
+            ("wristboxes", True, False, False),
+            ("namelessboxes", True, False, False),
+            ("trackedboxes", True, True, False),
+            ("box_names", False, False, True),
+            ("tracked_box_names", True, True, True),
+        ):
+            if m.get(kind):
+                min_box_area = SIM_MIN_BOX_AREA if roster.sim else MIN_BOX_AREA
+                if named:
+                    named_locate = named_locate or gemini_locate(
+                        pathlib.Path(roster.boxes_dir), min_box_area=min_box_area, named=True
+                    )
+                else:
+                    locate = locate or gemini_locate(pathlib.Path(roster.boxes_dir), min_box_area=min_box_area)
+                if tracked and tracker is None:
+                    if roster.tracker is None:
+                        raise ValueError(f"{m['id']} asks for trackedboxes, but the roster has no tracker address")
+                    from track_server import TrackerClient
+
+                    tracker = TrackerClient(roster.tracker)
+                policies[f"{m['id']}+{kind}"] = rena_policy.StaticBoxes(
+                    served(f"{m['id']}+{kind}"),
+                    named_locate if named else locate,
+                    train_config.data.boxes_in,
+                    wrist_first=wrist_first,
+                    wrist_tracker=tracker if tracked else None,
+                    sim=roster.sim,
+                    nameless=kind == "namelessboxes",
+                    named=named,
+                )
+    return policies, doc["default"]
+
+
+# A Gemini box smaller than this share of its image is a speck, not the target: a replay got an 8 px wrist box on an
+# empty view, and training's labels kept Gemini's noise only where it landed on the object. A far lego brick is ~0.5%.
+MIN_BOX_AREA = 0.002
+# A simulated lego brick at the start pose fills 0.18-0.19% of a base camera, under MIN_BOX_AREA; this is still 2.5x the
+# 8 px speck.
+SIM_MIN_BOX_AREA = 0.0005
+
+
+def box_area(box: list[float]) -> float:
+    return (box[2] - box[0]) * (box[3] - box[1])
+
+
+def grow_box(box: list[float], area: float = MIN_BOX_AREA) -> list[float]:
+    """A box under area grown about its centre to it, its aspect kept, clipped to the image: a drawn outline is a fixed
+    width, and round a sim lego brick it left a ~7x5 px hole that hid the brick."""
+    if box_area(box) >= area:
+        return box
+    scale = (area / box_area(box)) ** 0.5
+    cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    hw, hh = (box[2] - box[0]) * scale / 2, (box[3] - box[1]) * scale / 2
+    return [max(0.0, cx - hw), max(0.0, cy - hh), min(1.0, cx + hw), min(1.0, cy + hh)]
+
+
+# Appended to pointing.PROMPT for a named locate; the words of rena-al's name_targets.py, which named the real eval
+# targets and, through sim_name_assets.py, the sim's name_box ones.
+NAME_ASK = """
+Also give "name": the object you pointed to, named in a few words, specific enough to tell it apart from everything
+else in the scene: its colour, its kind, and a brand or print if one is visible, for example 'silver Sapporo can' or
+'white striped t-shirt'. Never its kind alone, such as 'can': always say at least its colour. Name only that object,
+as a noun phrase without an article."""
+
+
+def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str | None, dict]:
+    """pointing.ask_frames without thinking, with Gemini's name for what it pointed to in the same answer: its answer
+    per camera as ask_frames gives it, the name or None, and the token usage. Each camera's answer comes under that
+    camera's name, not ask_frames' image number, which Gemini sometimes counted from 0 and so put every box on the
+    camera before its own."""
+    import pointing
+    from vlm_point import Gemini
+
+    keys = {c: pointing.NAMES[c].replace(" ", "_") for c in pointing.CAMS}
+    view = {
+        "type": "OBJECT",
+        "properties": {
+            "visible": {"type": "BOOLEAN"},
+            "point": {"type": "ARRAY", "items": {"type": "NUMBER"}},
+            "box_2d": {"type": "ARRAY", "items": {"type": "NUMBER"}},
+        },
+        "required": ["visible", "point", "box_2d"],
+    }
+    schema = {
+        "type": "OBJECT",
+        "properties": {"name": {"type": "STRING"}, **{k: view for k in keys.values()}},
+        "required": ["name", *keys.values()],
+    }
+    parts = [p for i, c in enumerate(pointing.CAMS) for p in (f"Image {i + 1}: {pointing.NAMES[c]}", frames[c])]
+    by_camera = f"\nGive each image's answer under its camera's name: {', '.join(repr(k) for k in keys.values())}."
+    gem = Gemini(pointing.MODEL)
+    reply = gem.ask(
+        parts,
+        pointing.PROMPT.format(command=command, what=what) + by_camera + NAME_ASK,
+        schema,
+        timeout=300,
+        config={"thinkingConfig": {"thinkingBudget": 0}},
+    )
+    answer = {}
+    for c, key in keys.items():
+        r = reply.get(key) or {}
+        p, b = r.get("point") or [], r.get("box_2d") or []
+        visible = r.get("visible") and len(p) == 2 and len(b) == 4
+        answer[c] = (
+            dict(point=[p[1] / 1000, p[0] / 1000], box=[b[1] / 1000, b[0] / 1000, b[3] / 1000, b[2] / 1000])
+            if visible
+            else None
+        )
+    return answer, (reply.get("name") or "").strip() or None, gem.last_usage
+
+
+def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA, named: bool = False):
+    """A StaticBoxes locate: rena-autolabel's deploy question to Gemini (pointing.ask_frames on all three cameras, no
+    thinking). Each call is kept in boxes_dir under its own name: the RGB frames Gemini saw (.npz), its whole answer
+    before any box is dropped (.json, which names the .npz) and the frames with the boxes drawn (look.sheet, .jpg). A
+    box smaller than min_box_area counts as no box; one smaller than MIN_BOX_AREA is grown to it (grow_box). Named, the
+    same question also asks Gemini to name what it boxed (ask_frames_named), and the locate answers the boxes and the
+    name."""
+    import cv2
+    import look
+    import pointing
+
+    boxes_dir.mkdir(parents=True, exist_ok=True)
+
+    def locate(images: dict, command: str, what: str) -> dict:
+        t0 = time.monotonic()
+        bgr = {cam: cv2.cvtColor(im, cv2.COLOR_RGB2BGR) for cam, im in images.items()}
+        if named:
+            answer, name_given, usage = ask_frames_named(bgr, command, what)
+        else:
+            answer, usage = pointing.ask_frames(bgr, command, what, thinking=False)
+        # microseconds: several clients may ask for the same target within a second
+        name = f"{datetime.datetime.now().astimezone().strftime('%Y%m%d_%H%M%S_%f')}_{what.removeprefix('the ').replace(' ', '_')}"
+        np.savez_compressed(boxes_dir / f"{name}.npz", **images)
+        cv2.imwrite(str(boxes_dir / f"{name}.jpg"), look.sheet(images, answer))
+        record = {
+            "command": command,
+            "what": what,
+            "answer": answer,
+            **({"name": name_given} if named else {}),
+            "min_box_area": min_box_area,
+            "frames": f"{name}.npz",
+            "usage": usage,
+            "seconds": time.monotonic() - t0,
+        }
+        (boxes_dir / f"{name}.json").write_text(json.dumps(record, indent=1))
+        boxes = {cam: a and a["box"] for cam, a in answer.items()}
+        if specks := {cam: box for cam, box in boxes.items() if box and box_area(box) < min_box_area}:
+            logging.info("Dropped Gemini's speck boxes %s", specks)
+        found = {cam: None if cam in specks or not box else grow_box(box) for cam, box in boxes.items()}
+        return (found, name_given) if named else found
+
+    return locate
+
+
 def main(args: Args) -> None:
     # A restart's compiles run while robots wait; cached, each is paid once per box.
     jax.config.update("jax_compilation_cache_dir", str(pathlib.Path("~/.cache/jax").expanduser()))
     hostname = socket.gethostname()
     local_ip = socket.gethostbyname(hostname)
     logging.info("Creating server (host: %s, ip: %s)", hostname, local_ip)
+
+    if isinstance(args.policy, Roster):
+        policies, default = create_roster(args.policy, default_prompt=args.default_prompt)
+        server = websocket_policy_server.WebsocketPolicyServer(
+            policies=policies, default=default, host="0.0.0.0", port=args.port
+        )
+        server.serve_forever()
+        return
 
     if isinstance(args.policy, ModelSet):
         policies, default, catalog = create_model_set(args)
