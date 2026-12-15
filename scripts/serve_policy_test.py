@@ -68,6 +68,7 @@ def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one
                 "default": "ours/1",
                 "models": [
                     {"id": "prod/1", "dir": "/nvme/prod/1"},
+                    {"id": "prod/2", "dir": "/nvme/prod/2"},
                     {"id": "ours/1", "dir": "/nvme/ours/1", "config": "pi05_ours", "label": "ours"},
                 ],
             }
@@ -75,11 +76,11 @@ def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one
     )
     args = serve_policy.Args(policy=serve_policy.ModelSet(config="pi05_prod", roster=str(roster)))
     policies, default, catalog = serve_policy.create_model_set(args)
-    assert built == {"/nvme/prod/1": "pi05_prod", "/nvme/ours/1": "pi05_ours"}
+    assert built == {"/nvme/prod/1": "pi05_prod", "/nvme/prod/2": "pi05_prod", "/nvme/ours/1": "pi05_ours"}
     assert isinstance(policies["prod/1"], _Policy)
     assert isinstance(policies["ours/1"], serve_policy.rena_policy.CommandAnchor)
     assert default == "ours/1"
-    assert warmed == ["pi05_ours"]
+    assert warmed == ["pi05_prod", "pi05_ours"]
     assert catalog["ours/1"] == {"label": "ours", "delivered_at": None, "task_grammar": None}
 
 
@@ -142,7 +143,7 @@ def test_a_model_set_entry_asking_for_named_boxes_is_also_served_with_gemini_nam
     policies, default, catalog = serve_policy.create_model_set(args)
     assert sorted(policies) == ["ours/1", "ours/1+box_names", "ours/2", "ours/2+box_names"]
     assert default == "ours/2+box_names"
-    assert calls.warmed == ["/nvme/ours/2"]
+    assert calls.warmed == ["/nvme/ours/1", "/nvme/ours/2"]
     assert calls.locates == [True]
     assert catalog["ours/1+box_names"]["label"] == "ours+box_names"
     _pick_lego(policies["ours/1+box_names"])

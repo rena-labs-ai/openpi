@@ -194,6 +194,7 @@ def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], st
     policies: dict[str, _base_policy.BasePolicy] = {}
     catalog: dict[str, dict] = {}
     variants = box_variants(args.policy.boxes_dir, args.policy.tracker, sim=args.policy.sim)
+    warmed_configs: set[str] = set()
     for m in roster["models"]:
         train_config = _config.get_config(m.get("config", args.policy.config))
         logging.info("Loading model %s (%s) from %s", m["id"], train_config.name, m["dir"])
@@ -213,8 +214,9 @@ def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], st
         for vid, variant in boxed.items():
             policies[vid] = variant
             catalog[vid] = {**fields, "label": fields["label"] + vid.removeprefix(m["id"])}
-        if roster["default"] in (m["id"], *boxed):
-            warm_default(policy, roster["default"], train_config)
+        if roster["default"] in (m["id"], *boxed) or train_config.name not in warmed_configs:
+            warm(policy, m["id"], train_config)
+            warmed_configs.add(train_config.name)
     return policies, roster["default"], catalog
 
 
@@ -227,11 +229,9 @@ def catalog_fields(entry: dict) -> dict:
     }
 
 
-def warm_default(policy: _policy.Policy, model_id: str, train_config) -> None:
-    """Compile the default model before the port binds.
-
-    Only the default: warming every model would add each compile to a restart's
-    serving gap, and the rest compile on first use without blocking the loop.
+def warm(policy: _policy.Policy, model_id: str, train_config) -> None:
+    """Compile a model before the port binds: the default, and the first model of each config, as a config's models
+    share one compiled program and a cold one takes about a minute, past a robot's retry timeout.
     Best-effort, since raising here would leave nothing serving at all.
     """
     started = time.monotonic()
