@@ -9,7 +9,7 @@ import pytest
 
 from openpi.models import model as _model
 from openpi.models.pi0 import LOC0
-from openpi.models.pi0 import ki_masks
+from openpi.models.pi0 import target_masks
 from openpi.models.pi0 import masked_mean_pool
 from openpi.models.pi0 import stage_ce_and_acc
 from openpi.models.pi0 import target_ce
@@ -141,9 +141,9 @@ def test_compute_loss_and_stage_gives_flow_loss_and_stage_logits():
     assert logits.shape == (2, 7)
 
 
-def test_ki_masks_keep_the_prompt_bidirectional_and_the_targets_causal_after_it():
+def test_target_masks_keep_the_prompt_bidirectional_and_the_targets_causal_after_it():
     prefix_mask = jnp.array([[True, True, True, True, False]])
-    input_mask, attn = ki_masks(prefix_mask, jnp.zeros(5, bool), jnp.array([[True, True, False]]))
+    input_mask, attn = target_masks(prefix_mask, jnp.zeros(5, bool), jnp.array([[True, True, False]]))
     assert input_mask[0].tolist() == [True, True, True, True, False, True, True, False]
     assert attn[0, :4, :4].all()
     assert not attn[0, :5, 5:].any()

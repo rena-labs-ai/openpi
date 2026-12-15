@@ -79,7 +79,7 @@ def test_tokenize_prompt():
 
 
 def test_ki_targets_mark_the_no_loss_span_out_of_the_loss_mask_only():
-    transform = _transforms.TokenizeKITargets(_tokenizer.KITargetTokenizer(max_len=8))
+    transform = _transforms.TokenizeTargets(_tokenizer.TargetTokenizer(max_len=8))
 
     data = transform({"annotation": np.array("Left:⟦ none⟧ Wrist:"), "prompt": "detect mug"})
 

@@ -117,8 +117,8 @@ class Observation(Generic[ArrayT]):
     # Per-frame integer stage label (renav2 task_stage). Optional; None for robots without it.
     task_stage: at.Int[ArrayT, "*b"] | None = None
 
-    # Knowledge insulation's targets for the backbone (tokenizer.KITargetTokenizer), trained on but never input at
-    # inference: the annotation and the FAST tokens, their mask, and the mask of those the loss trains on.
+    # The backbone's targets after the prompt (tokenizer.TargetTokenizer), trained on but never input at inference: the
+    # annotation's tokens, their mask, and the mask of those the loss trains on.
     target_tokens: at.Int[ArrayT, "*b t"] | None = None
     target_mask: at.Bool[ArrayT, "*b t"] | None = None
     target_loss_mask: at.Bool[ArrayT, "*b t"] | None = None

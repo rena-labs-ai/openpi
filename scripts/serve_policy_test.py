@@ -82,19 +82,18 @@ def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one
     assert catalog["ours/1"] == {"label": "ours", "delivered_at": None, "task_grammar": None}
 
 
-def test_a_model_set_entry_asking_for_named_boxes_is_also_served_with_gemini_naming_and_boxing_its_target(
-    monkeypatch, tmp_path
-):
+def _named_boxes(monkeypatch):
+    """Checkpoints of a command-anchored "pi05_ours" whose requests are kept, and a Gemini that names and boxes a red
+    lego brick: the locates made (named or not), the (prompt, base box) each model got, and the checkpoints warmed."""
     config = types.SimpleNamespace(
         name="pi05_ours",
         data=training_config.LeRobotRenaDataConfig(anchor="command", boxes_in="image"),
         model=types.SimpleNamespace(fake_obs=lambda: None),
     )
-    made = iter(["ours/1", "ours/2"])
-    locates, got, warmed = [], [], []
+    calls = types.SimpleNamespace(locates=[], got=[], warmed=[])
 
     def gemini_locate(boxes_dir, *, min_box_area, named):
-        locates.append(named)
+        calls.locates.append(named)
         return lambda images, command, what: ({"image_0": [0.1, 0.1, 0.2, 0.2]}, "red lego brick")
 
     class _Policy:
@@ -102,16 +101,32 @@ def test_a_model_set_entry_asking_for_named_boxes_is_also_served_with_gemini_nam
             self.ckpt = ckpt
 
         def warm(self, obs):
-            warmed.append(self.ckpt)
+            calls.warmed.append(self.ckpt)
 
         def infer(self, obs):
-            got.append((obs["prompt"], obs["target_boxes"]["image_0"]))
+            calls.got.append((obs["prompt"], obs.get("target_boxes", {}).get("image_0")))
             return {"actions": np.zeros((2, 7), np.float32)}
 
     monkeypatch.setattr(training_config, "get_config", {"pi05_ours": config}.__getitem__)
-    monkeypatch.setattr(policy_config, "create_trained_policy", lambda *args, **kwargs: _Policy(next(made)))
+    monkeypatch.setattr(policy_config, "create_trained_policy", lambda _, ckpt, **kwargs: _Policy(ckpt))
     monkeypatch.setattr(serve_policy, "checkpoint_norm_stats", lambda ckpt_dir: None)
     monkeypatch.setattr(serve_policy, "gemini_locate", gemini_locate)
+    return calls
+
+
+def _pick_lego(policy):
+    images = {
+        f"observation.images.{cam}": np.zeros((4, 4, 3), np.uint8) for cam in serve_policy.rena_policy.CAMERAS.values()
+    }
+    policy.for_connection("10.0.0.2").infer(
+        {**images, "observation.state": np.zeros(7, np.float32), "prompt": "pick lego"}
+    )
+
+
+def test_a_model_set_entry_asking_for_named_boxes_is_also_served_with_gemini_naming_and_boxing_its_target(
+    monkeypatch, tmp_path
+):
+    calls = _named_boxes(monkeypatch)
     roster = tmp_path / "models.json"
     roster.write_text(
         json.dumps(
@@ -128,16 +143,29 @@ def test_a_model_set_entry_asking_for_named_boxes_is_also_served_with_gemini_nam
     policies, default, catalog = serve_policy.create_model_set(args)
     assert sorted(policies) == ["ours/1", "ours/1+box_names", "ours/2", "ours/2+box_names"]
     assert default == "ours/2+box_names"
-    assert warmed == ["ours/2"]
-    assert locates == [True]
+    assert calls.warmed == ["/nvme/ours/2"]
+    assert calls.locates == [True]
     assert catalog["ours/1+box_names"]["label"] == "ours+box_names"
-    images = {
-        f"observation.images.{cam}": np.zeros((4, 4, 3), np.uint8) for cam in serve_policy.rena_policy.CAMERAS.values()
-    }
-    policies["ours/1+box_names"].for_connection("10.0.0.2").infer(
-        {**images, "observation.state": np.zeros(7, np.float32), "prompt": "pick lego"}
-    )
-    assert got == [("pick red lego brick", [0.1, 0.1, 0.2, 0.2])]
+    _pick_lego(policies["ours/1+box_names"])
+    assert calls.got == [("pick red lego brick", [0.1, 0.1, 0.2, 0.2])]
+
+
+def test_a_roster_entry_asking_for_named_boxes_is_served_and_recorded_under_its_own_id(monkeypatch, tmp_path):
+    calls = _named_boxes(monkeypatch)
+    entry = {"id": "ours/1", "config": "pi05_ours", "dir": "/nvme/ours/1", "box_names": True}
+    roster = tmp_path / "roster.json"
+    roster.write_text(json.dumps({"default": "ours/1+box_names", "models": [entry]}))
+    records = tmp_path / "records"
+    policies, default = serve_policy.create_roster(serve_policy.Roster(path=str(roster), record_dir=str(records)))
+    assert sorted(policies) == ["ours/1", "ours/1+box_names"]
+    assert default == "ours/1+box_names"
+    _pick_lego(policies["ours/1+box_names"])
+    assert calls.got[-1] == ("pick red lego brick", [0.1, 0.1, 0.2, 0.2])
+    assert (records / "ours" / "1+box_names").is_dir()
+
+    roster.write_text(json.dumps({"default": "ours/1", "models": [{**entry, "tracked_box_names": True}]}))
+    with pytest.raises(ValueError, match="ours/1 asks for tracked_box_names, but there is no tracker address"):
+        serve_policy.create_roster(serve_policy.Roster(path=str(roster)))
 
 
 @pytest.mark.parametrize("record", [False, True])

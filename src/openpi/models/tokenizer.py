@@ -152,7 +152,7 @@ LOC_TOKENS_START = 256_000
 NO_LOSS_START, NO_LOSS_END = "⟦", "⟧"
 
 
-class KITargetTokenizer:
+class TargetTokenizer:
     """The backbone's targets after the prompt: the annotation text ending in a newline, where annotation decoding
     stops. The annotation's NO_LOSS_START ... NO_LOSS_END spans are tokenized without the markers and left out of the
     loss mask."""

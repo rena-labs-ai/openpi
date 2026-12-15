@@ -157,7 +157,7 @@ class ModelTransformFactory(GroupFactory):
                             discrete_state_input=model_config.discrete_state_input,
                         ),
                         *(
-                            [_transforms.TokenizeKITargets(_tokenizer.KITargetTokenizer(model_config.max_target_len))]
+                            [_transforms.TokenizeTargets(_tokenizer.TargetTokenizer(model_config.max_target_len))]
                             if model_config.language_targets
                             else []
                         ),
@@ -775,7 +775,7 @@ def _rena(
     action_norm: Literal["global", "per_timestep"] = "global",
     repo_id: str = "rena/rena_autolabel_v3",
     drop_stepped: bool = False,
-    targets: Literal["none", "cotrain"] = "none",
+    cotrain: bool = False,
     site_holdout: tuple[str, ...] = (),
     vl_datasets: tuple[str, ...] = (),
     vl_share: float = 0.0,
@@ -786,8 +786,8 @@ def _rena(
     stage head as rena-training trains it. With state, the state is in the prompt, left out of a fifth of training
     prompts; without, the model never sees it. Serving builds each model from the config it trained with.
 
-    targets "cotrain": the backbone learns annotations and the vision-language datasets' answers while the flow loss
-    trains it too, at TRI's weight.
+    cotrain: the backbone learns annotations and the vision-language datasets' answers while the flow loss trains it
+    too, at TRI's weight.
 
     lora: the Gemma backbone trains through rank-32 LoRA at ten times the learning rate, the vision encoder, action
     expert and heads in full."""
@@ -797,7 +797,7 @@ def _rena(
         action_horizon=50,
         num_stage_classes=7,  # len(rena_task_grammar.STAGES)
         discrete_state_input=state,
-        language_targets=targets != "none",
+        language_targets=cotrain,
     )
     return TrainConfig(
         name=name,
@@ -818,16 +818,14 @@ def _rena(
             vl_weights=vl_weights,
         ),
         weight_loader=weight_loaders.CheckpointWeightLoader(
-            "gs://openpi-assets/checkpoints/pi05_base/params", paligemma_locs=targets != "none"
+            "gs://openpi-assets/checkpoints/pi05_base/params", paligemma_locs=cotrain
         ),
         optimizer=_optimizer.AdamW(lora_lr_scale=10.0 if lora else 1.0),
         stage_loss_weight=0.03,
-        target_loss_weight=0.02 if targets == "cotrain" else 1.0,
+        target_loss_weight=0.02 if cotrain else 1.0,
         holdout_interval=1000 if split == "train" else 0,
         # our scenes' objects, then COCO's, to see whether grounding in general holds
-        detect_holdouts=("vl/rena_inventory_toronto", "vl/rena_inventory_holdout", "vl/refcoco_val")
-        if targets != "none"
-        else (),
+        detect_holdouts=("vl/rena_inventory_toronto", "vl/rena_inventory_holdout", "vl/refcoco_val") if cotrain else (),
         fsdp_devices=4,
         num_workers=8,
     )
@@ -936,7 +934,7 @@ def _rena_grounding(
         action_norm="per_timestep",
         repo_id="rena/rena_autolabel_v4_interp",
         site_holdout=() if toronto else TORONTO,
-        targets="cotrain",
+        cotrain=True,
         vl_datasets=tuple(vl),
         vl_share=0.1,
         vl_weights=tuple(vl.values()),
@@ -1011,7 +1009,7 @@ def _rena_argus(name: str, *, batch_size: int, inventory_boxes: bool = False, al
         action_norm="per_timestep",
         repo_id="rena/rena_autolabel_v4_interp",
         site_holdout=TORONTO,
-        targets="cotrain",
+        cotrain=True,
         vl_datasets=vl_datasets,
         vl_share=0.1,
         vl_weights=vl_weights,
@@ -1277,7 +1275,7 @@ _CONFIGS = [
         action_norm="per_timestep",
         repo_id="rena/rena_autolabel_v4_interp",
         site_holdout=TORONTO,
-        targets="cotrain",
+        cotrain=True,
         vl_datasets=("vl/refcoco", "vl/robopoint_object", "vl/robopoint_region", "vl/rena_inventory"),
         vl_share=0.1,
         # boxes as rena's annotations give them, points on objects and on free space, and our own scenes' objects by
@@ -1340,7 +1338,7 @@ _CONFIGS = [
         action_norm="per_timestep",
         repo_id="rena/rena_autolabel_v4_interp",
         site_holdout=TORONTO,
-        targets="cotrain",
+        cotrain=True,
         vl_datasets=("vl/refcoco", "vl/robopoint_object", "vl/robopoint_region", "vl/rena_inventory"),
         vl_share=0.1,
         vl_weights=(0.45, 0.24, 0.24, 0.07),

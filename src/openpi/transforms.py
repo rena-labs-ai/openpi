@@ -272,11 +272,11 @@ class TokenizePrompt(DataTransformFn):
 
 
 @dataclasses.dataclass(frozen=True)
-class TokenizeKITargets(DataTransformFn):
+class TokenizeTargets(DataTransformFn):
     """The target tokens from the sample's annotation, where it has one: training samples do, and inference requests
     never."""
 
-    tokenizer: _tokenizer.KITargetTokenizer
+    tokenizer: _tokenizer.TargetTokenizer
 
     def __call__(self, data: DataDict) -> DataDict:
         if (annotation := data.pop("annotation", None)) is None:

@@ -1,11 +1,14 @@
+from collections.abc import Callable
 import dataclasses
 import datetime
 import enum
+import functools
 import json
 import logging
 import pathlib
 import socket
 import time
+from typing import NamedTuple
 
 import autolabel_pointing as pointing
 import cv2
@@ -49,13 +52,14 @@ class Roster:
     choose by id (see WebsocketPolicyServer). A JSON file:
     {"default": id, "models": [{"id": "<exp>/<step>", "config": "pi05_rena_full", "dir": "<checkpoint dir>"}, ...]}
     A model with "boxes": true is also served as "<id>+boxes": its pick and place prompts get the target's box from
-    Gemini once per trial (rena_policy.StaticBoxes, gemini_locate), which needs GEMINI_API_KEY set; with "wristboxes": true it is also served as "<id>+wristboxes", whose first
-    request of a trial gets the wrist camera's box too, with "namelessboxes": true as "<id>+namelessboxes", which is
-    "+wristboxes" with the target's name left out of the prompt the model gets ("pick object"), and with
-    "trackedboxes": true as "<id>+trackedboxes", whose later requests get the wrist box SAM tracks through the robot's
-    wrist stream (Roster.tracker), and with "box_names": true as "<id>+box_names", which is "+boxes" with the target
-    called by the name Gemini gives for what it boxed, in the same answer as its boxes (gemini_locate named), and with
-    "tracked_box_names": true as "<id>+tracked_box_names", which is "+trackedboxes" with the target named that way."""
+    Gemini once per trial (rena_policy.StaticBoxes, gemini_locate), which needs GEMINI_API_KEY set; with "wristboxes":
+    true it is also served as "<id>+wristboxes", whose first request of a trial gets the wrist camera's box too, with
+    "namelessboxes": true as "<id>+namelessboxes", which is "+wristboxes" with the target's name left out of the prompt
+    the model gets ("pick object"), and with "trackedboxes": true as "<id>+trackedboxes", whose later requests get the
+    wrist box SAM tracks through the robot's wrist stream (Roster.tracker), and with "box_names": true as
+    "<id>+box_names", which is "+boxes" with the target called by the name Gemini gives for what it boxed, in the same
+    answer as its boxes (gemini_locate named), and with "tracked_box_names": true as "<id>+tracked_box_names", which is
+    "+trackedboxes" with the target named that way."""
 
     path: str
     # Where each Gemini answer is kept, with the frames it saw.
@@ -84,7 +88,8 @@ class ModelSet:
     roster: str
     # Where each Gemini answer is kept, with the frames it saw.
     boxes_dir: str = "boxes"
-    # host:port of rena-autolabel's track_server, for entries with "trackedboxes" or "tracked_box_names".
+    # host:port of rena-autolabel's track_server, for entries with "trackedboxes" or "tracked_box_names", whose client
+    # (track_server.TrackerClient) is imported from rena-autolabel's autolabel folder.
     tracker: str | None = None
     # The client is a simulator, which plays chunks at its own pace: CommandAnchor goes by the arm, not the clock.
     sim: bool = False
@@ -263,49 +268,62 @@ def create_roster(
     return policies, doc["default"]
 
 
-# A box variant's (wrist_first, tracked, named), by the roster key that asks for it (see Roster).
+class BoxKind(NamedTuple):
+    """How a box variant asks and prompts (rena_policy.StaticBoxes)."""
+
+    wrist_first: bool = False
+    tracked: bool = False
+    named: bool = False
+    nameless: bool = False
+
+
+# Each box variant by the roster key that asks for it (see Roster).
 BOX_KINDS = {
-    "boxes": (False, False, False),
-    "wristboxes": (True, False, False),
-    "namelessboxes": (True, False, False),
-    "trackedboxes": (True, True, False),
-    "box_names": (False, False, True),
-    "tracked_box_names": (True, True, True),
+    "boxes": BoxKind(),
+    "wristboxes": BoxKind(wrist_first=True),
+    "namelessboxes": BoxKind(wrist_first=True, nameless=True),
+    "trackedboxes": BoxKind(wrist_first=True, tracked=True),
+    "box_names": BoxKind(named=True),
+    "tracked_box_names": BoxKind(wrist_first=True, tracked=True, named=True),
 }
 
 
-def box_variants(boxes_dir: str, tracker: str | None, *, sim: bool):
+def box_variants(
+    boxes_dir: str, tracker: str | None, *, sim: bool
+) -> Callable[
+    [dict, Callable[[str], _base_policy.BasePolicy], _config.TrainConfig], dict[str, _base_policy.BasePolicy]
+]:
     """(entry, served, train_config) -> the entry's box variants by id, "<id>+<kind>" for each BOX_KINDS key it sets,
     each a StaticBoxes over served("<id>+<kind>"). The Gemini locates and the tracker client are made on first use and
     shared by every entry."""
     min_box_area = SIM_MIN_BOX_AREA if sim else MIN_BOX_AREA
-    locates = {}
-    client = None
+    locate = functools.cache(
+        lambda named: gemini_locate(pathlib.Path(boxes_dir), min_box_area=min_box_area, named=named)
+    )
 
-    def variants(m: dict, served, train_config) -> dict[str, _base_policy.BasePolicy]:
-        nonlocal client
+    @functools.cache
+    def client():
+        from track_server import TrackerClient
+
+        return TrackerClient(tracker)
+
+    def variants(m, served, train_config):
         out = {}
-        for kind, (wrist_first, tracked, named) in BOX_KINDS.items():
+        for kind, k in BOX_KINDS.items():
             if not m.get(kind):
                 continue
-            if named not in locates:
-                locates[named] = gemini_locate(pathlib.Path(boxes_dir), min_box_area=min_box_area, named=named)
-            if tracked and client is None:
-                if tracker is None:
-                    raise ValueError(f"{m['id']} asks for {kind}, but there is no tracker address")
-                from track_server import TrackerClient
-
-                client = TrackerClient(tracker)
+            if k.tracked and tracker is None:
+                raise ValueError(f"{m['id']} asks for {kind}, but there is no tracker address")
             vid = f"{m['id']}+{kind}"
             out[vid] = rena_policy.StaticBoxes(
                 served(vid),
-                locates[named],
+                locate(k.named),
                 train_config.data.boxes_in,
-                wrist_first=wrist_first,
-                wrist_tracker=client if tracked else None,
+                wrist_first=k.wrist_first,
+                wrist_tracker=client() if k.tracked else None,
                 sim=sim,
-                nameless=kind == "namelessboxes",
-                named=named,
+                nameless=k.nameless,
+                named=k.named,
             )
         return out
 
@@ -345,9 +363,9 @@ as a noun phrase without an article."""
 
 
 def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str | None, dict]:
-    """autolabel_pointing.ask_frames without thinking, with Gemini's name for what it pointed to in the same answer: its answer
-    per camera as ask_frames gives it, the name or None, and the token usage. Each camera's answer comes under that
-    camera's name, not ask_frames' image number, which Gemini sometimes counted from 0 and so put every box on the
+    """autolabel_pointing.ask_frames without thinking, with Gemini's name for what it pointed to in the same answer: its
+    answer per camera as ask_frames gives it, the name or None, and the token usage. Each camera's answer comes under
+    that camera's name, not ask_frames' image number, which Gemini sometimes counted from 0 and so put every box on the
     camera before its own."""
     keys = {c: pointing.NAMES[c].replace(" ", "_") for c in pointing.CAMS}
     view = {
@@ -388,12 +406,12 @@ def ask_frames_named(frames: dict, command: str, what: str) -> tuple[dict, str |
 
 
 def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA, named: bool = False):
-    """A StaticBoxes locate: rena-autolabel's deploy question to Gemini (autolabel_pointing.ask_frames on all three cameras, no
-    thinking). Each call is kept in boxes_dir under its own name: the RGB frames Gemini saw (.npz), its whole answer
-    before any box is dropped (.json, which names the .npz) and the frames with the boxes drawn (sheet, .jpg). A
-    box smaller than min_box_area counts as no box; one smaller than MIN_BOX_AREA is grown to it (grow_box). Named, the
-    same question also asks Gemini to name what it boxed (ask_frames_named), and the locate answers the boxes and the
-    name."""
+    """A StaticBoxes locate: rena-autolabel's deploy question to Gemini (autolabel_pointing.ask_frames on all three
+    cameras, no thinking). Each call is kept in boxes_dir under its own name: the RGB frames Gemini saw (.npz), its
+    whole answer before any box is dropped (.json, which names the .npz) and the frames with the boxes drawn (sheet,
+    .jpg). A box smaller than min_box_area counts as no box; one smaller than MIN_BOX_AREA is grown to it (grow_box).
+    Named, the same question also asks Gemini to name what it boxed (ask_frames_named), and the locate answers the boxes
+    and the name."""
     boxes_dir.mkdir(parents=True, exist_ok=True)
 
     def locate(images: dict, command: str, what: str) -> dict:

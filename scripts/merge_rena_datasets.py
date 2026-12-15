@@ -1,6 +1,6 @@
 """One rena LeRobot v2.1 dataset from several rena-autolabel datasets of the same schema, episodes renumbered in order:
 the parquet files rewritten, the videos hard-linked (copied across filesystems), tasks merged by text. Each episode's
-labels in meta/autolabel.jsonl gain argus's timeline (argus_labels, which knowledge insulation's annotation reads) from
+labels in meta/autolabel.jsonl gain argus's timeline (argus_labels, which the co-training annotation reads) from
 --timelines, one {"source_key", "timeline"} per line, for the recordings it has. Run it again to redo the output.
 
     uv run scripts/merge_rena_datasets.py --srcs rena/rena_autolabel_v3 rena/rena_autolabel_dep1 \

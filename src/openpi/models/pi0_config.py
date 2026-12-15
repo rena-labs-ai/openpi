@@ -36,7 +36,7 @@ class Pi0Config(_model.BaseModelConfig):
     # Language targets (pi05 only): the backbone also trains on cross-entropy over target tokens after the prompt, an
     # annotation, while the flow loss trains it too (Pi0.compute_target_loss).
     language_targets: bool = False
-    # Length the target tokens are padded to (tokenizer.KITargetTokenizer).
+    # Length the target tokens are padded to (tokenizer.TargetTokenizer).
     max_target_len: int = 128
 
     def __post_init__(self):
