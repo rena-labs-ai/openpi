@@ -414,6 +414,9 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # The share of a pick-and-place recording's frames holding its object that are prompted with the pick skill and
     # train the stage head alone (rena_policy.AutolabelPrompt.pick_when_holding).
     pick_when_holding: float = 0.0
+    # How long after pick done a pick-and-place recording's pick prompt runs, its action chunks held from there
+    # (rena_policy.AutolabelPrompt.pick_tail_s).
+    pick_tail_s: float = 0.0
     # The robot frames' prompt mix and per-camera box dropout (rena_policy.AutolabelPrompt.prompt_mix, box_dropout).
     prompt_mix: Mix | None = None
     box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
@@ -466,6 +469,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     pick_when_holding=self.pick_when_holding,
                     prompt_mix=self.prompt_mix,
                     box_dropout=self.box_dropout,
+                    pick_tail_s=self.pick_tail_s,
+                    action_lookback=1 if command else 0,
                 ),
                 *([rena_policy.SplitPrevAction()] if command else []),
             ]
@@ -864,7 +869,7 @@ GROUNDING_HOLDOUTS = tuple(
 )
 
 
-def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
+def _rena_grounding(name: str, *, lora: bool = False, pick_tail: bool = False, toronto: bool = False) -> TrainConfig:
     """pi05_rena_tor_cotrain_argus_identify's recipe for grounding: the robot frames mostly prompted with boxes, some
     cameras' boxes left out as the deployed grounder misses them, and a few frames teaching the backbone to locate
     objects (rena_policy.TASKS); the VL share on boxes with names (Pantheon's and our episodes' dense inventory boxes,
@@ -872,7 +877,12 @@ def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
     points. Within the VL share: Pantheon 40% (each set by PANTHEON_WEIGHTS, a quarter its subtask set and three
     quarters its dense boxes), RoboRefIt and our dense boxes on all three cameras (vl/dense_rena_mv) 20% each,
     RoboPoint objects and RefCOCO 10% each. The grounding sets are scored by their targets' cross-entropy
-    (language_holdouts); decoded boxes on RefCOCO alone, as that score reads a single box."""
+    (language_holdouts); decoded boxes on RefCOCO alone, as that score reads a single box.
+
+    pick_tail: the pick prompt as production's pick episodes train it, running a second past pick done with its action
+    chunks held there, in place of the stage-only pick prompts while the object is held.
+
+    toronto: the Toronto deployments trained on too, and every held-out set the hashed holdout's alone."""
     pantheon = {}
     for d, w in PANTHEON_WEIGHTS.items():
         multi = d in ARGUS_MULTI_CAMERA
@@ -888,7 +898,7 @@ def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
         anchor="command",
         action_norm="per_timestep",
         repo_id="rena/rena_autolabel_v4_interp",
-        site_holdout=TORONTO,
+        site_holdout=() if toronto else TORONTO,
         targets="cotrain",
         vl_datasets=tuple(vl),
         vl_share=0.1,
@@ -905,9 +915,14 @@ def _rena_grounding(name: str, *, lora: bool = False) -> TrainConfig:
             tasks=GROUNDING_TASKS,
             inventory=GROUNDING_INVENTORY,
             vl_overlay=0.3,
-            pick_when_holding=0.25,
+            pick_when_holding=0.0 if pick_tail else 0.25,
+            pick_tail_s=1.0 if pick_tail else 0.0,
         ),
-        language_holdouts=(*GROUNDING_HOLDOUTS, *(f"{d}/val" for d in pantheon)),
+        language_holdouts=tuple(
+            h
+            for h in (*GROUNDING_HOLDOUTS, *(f"{d}/val" for d in pantheon))
+            if not (toronto and h.endswith("_toronto"))
+        ),
         detect_holdouts=("vl/refcoco_val",),
     )
 
@@ -1247,6 +1262,9 @@ _CONFIGS = [
     # objects named in manipulation scenes; then with the backbone's language model trained through LoRA
     _rena_grounding("pi05_rena_tor_cotrain_grounding"),
     _rena_grounding("pi05_rena_tor_cotrain_grounding_lora", lora=True),
+    # pi05_rena_tor_cotrain_grounding with the pick prompt as production's pick episodes train it and the Toronto
+    # deployments trained on
+    _rena_grounding("pi05_rena_cotrain_grounding_mv_picktail", pick_tail=True, toronto=True),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",

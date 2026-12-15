@@ -437,6 +437,106 @@ def test_frames_holding_the_object_can_be_prompted_to_pick_and_then_train_only_t
     assert (bool(inputs(example)["action_loss_mask"]), bool(inputs(example)["stage_loss_mask"])) == (True, True)
 
 
+def test_the_pick_tail_prompts_pick_a_second_past_pick_done_and_holds_pick_chunks_there_as_production_cuts_them(
+    tmp_path,
+):
+    pytest.importorskip("autolabel_prompts")
+    from autolabel_prompts import Mix
+
+    labels = _held_labels(tmp_path)  # pick done at 60, 25 fps: the tail is frames 60-84
+    tail_end = 84
+
+    skills = Mix(task=0.0, skill=1.0, boxes=0.0)
+
+    def drawn(frame, mix=skills):
+        outs = []
+        for seed in range(40):
+            prompter = rena_policy.AutolabelPrompt(
+                str(labels),
+                boxes_in="image",
+                annotate=True,
+                prompt_mix=mix,
+                pick_tail_s=1.0,
+                action_lookback=1,
+                seed=seed,
+            )
+            # each step's value is its frame: the sequence starts a step before the frame
+            actions = np.repeat(np.arange(frame - 1, frame + 50, dtype=np.float32)[:, None], 7, axis=1)
+            outs.append(prompter({"episode_index": 3, "frame_index": frame, "prompt": "task", "actions": actions}))
+        return outs
+
+    def held_from_tail_end(out, frame):
+        steps = out["actions"][:, 0]
+        expected = np.minimum(np.arange(frame - 1, frame + 50), tail_end)
+        return np.array_equal(steps, expected)
+
+    def untouched(out, frame):
+        return np.array_equal(out["actions"][:, 0], np.arange(frame - 1, frame + 50))
+
+    for out in drawn(40):
+        assert out["prompt"].startswith("pick ")
+        assert held_from_tail_end(out, 40)
+        assert out["annotation"]
+
+    in_tail = drawn(70)
+    picks = [o for o in in_tail if o["prompt"].startswith("pick ")]
+    places = [o for o in in_tail if o["prompt"].startswith("place ")]
+    assert picks
+    assert places
+    assert len(picks) + len(places) == len(in_tail)
+    assert all(held_from_tail_end(o, 70) for o in picks)
+    assert all(o["annotation"] == "" for o in picks)
+    assert all(untouched(o, 70) for o in places)
+    assert all(o["annotation"] for o in places)
+
+    for out in drawn(100):
+        assert out["prompt"].startswith("place ")
+        assert untouched(out, 100)
+
+    for out in drawn(40, mix=Mix(task=1.0, skill=0.0, boxes=0.0)):
+        assert " and place in " in out["prompt"]
+        assert untouched(out, 40)
+
+
+def test_a_task_prompt_reading_as_a_pick_holds_no_place_frame(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    from autolabel_prompts import Mix
+
+    rec = _labels()
+    rec["skills"][0]["done"], rec["skills"][1]["done"] = 60, 100
+    rec["instruction"] = "pick plush"  # three recordings' instructions read so
+    labels = tmp_path / "autolabel.jsonl"
+    labels.write_text(json.dumps(rec) + "\n")
+    prompter = rena_policy.AutolabelPrompt(
+        str(labels),
+        boxes_in="image",
+        prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0),
+        pick_tail_s=1.0,
+        action_lookback=1,
+        seed=0,
+    )
+    actions = np.repeat(np.arange(149, 200, dtype=np.float32)[:, None], 7, axis=1)
+    outs = [prompter({"episode_index": 3, "frame_index": 150, "prompt": "task", "actions": actions}) for _ in range(20)]
+    assert any(o["prompt"] == "pick plush" for o in outs)
+    for out in outs:
+        np.testing.assert_array_equal(out["actions"], actions)
+
+
+def test_without_a_pick_tail_the_prompts_and_actions_are_as_before(tmp_path):
+    pytest.importorskip("autolabel_prompts")
+    labels = _held_labels(tmp_path)
+    actions = np.arange(51 * 7, dtype=np.float32).reshape(51, 7)
+
+    def out(**kwargs):
+        prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", annotate=True, seed=1, **kwargs)
+        return prompter({"episode_index": 3, "frame_index": 70, "prompt": "task", "actions": actions})
+
+    plain, zero = out(), out(pick_tail_s=0.0, action_lookback=1)
+    assert plain["prompt"] == zero["prompt"]
+    assert plain["annotation"] == zero["annotation"]
+    np.testing.assert_array_equal(zero["actions"], actions)
+
+
 def test_box_dropout_leaves_cameras_out_of_box_prompts_but_always_keeps_one(tmp_path):
     pytest.importorskip("autolabel_prompts")
     from autolabel_prompts import Mix

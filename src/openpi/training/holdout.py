@@ -161,7 +161,7 @@ def load(
 
     def inputs_with(state_dropout: float):
         repack = [
-            # every frame prompted with its task, as the eval asks it: no grounding tasks or stage-only prompts, and
+            # every frame prompted with its task, as the eval asks it: no grounding tasks, stage-only prompts or pick tail, and
             # the default prompt mix with every camera's box, so every config's holdout gets the same prompts
             dataclasses.replace(
                 t,
@@ -169,6 +169,7 @@ def load(
                 state_dropout=state_dropout,
                 tasks={},
                 pick_when_holding=0.0,
+                pick_tail_s=0.0,
                 prompt_mix=None,
                 box_dropout={},
             )
