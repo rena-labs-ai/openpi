@@ -106,8 +106,6 @@ class AdamW(OptimizerConfig):
     # Changing this to 0 can cause out-of-memory errors for some reason, so we set it to a negligible value.
     weight_decay: float = 1e-10
     clip_gradient_norm: float = 1.0
-    # Clip the backbone and the action expert each on its own gradient norm (module_labels).
-    clip_per_module: bool = False
     # The LoRA factors' learning rate over the schedule's, which the other trainable weights keep.
     lora_lr_scale: float = 1.0
 
@@ -120,8 +118,6 @@ class AdamW(OptimizerConfig):
             lr, b1=self.b1, b2=self.b2, eps=self.eps, weight_decay=self.weight_decay, mask=weight_decay_mask
         )
         clip = optax.clip_by_global_norm(self.clip_gradient_norm)
-        if self.clip_per_module:
-            clip = optax.multi_transform({"backbone": clip, "expert": clip}, module_labels)
         if self.lora_lr_scale != 1.0:
             tx = optax.chain(tx, optax.masked(optax.scale(self.lora_lr_scale), lora_mask))
         return optax.chain(clip, tx)

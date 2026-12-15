@@ -61,8 +61,8 @@ def target_ce(nll, target_mask, keep=None):
 
 
 def ki_masks(prefix_mask, prefix_ar_mask, target_mask):
-    """Knowledge insulation's backbone pass over [images | prompt | targets]: the prefix bidirectional and the targets
-    causal after it. Returns the input mask [b, p + t] and the attention mask [b, p + t, p + t]."""
+    """The target loss's backbone pass over [images | prompt | targets]: the prefix bidirectional and the targets causal
+    after it. Returns the input mask [b, p + t] and the attention mask [b, p + t, p + t]."""
     input_mask = jnp.concatenate([prefix_mask, target_mask], axis=1)
     ar_mask = jnp.concatenate([prefix_ar_mask, jnp.ones(target_mask.shape[1], dtype=jnp.bool_)])
     return input_mask, make_attn_mask(input_mask, ar_mask)
@@ -116,7 +116,6 @@ class Pi0(_model.BaseModel):
     def __init__(self, config: pi0_config.Pi0Config, rngs: nnx.Rngs):
         super().__init__(config.action_dim, config.action_horizon, config.max_token_len)
         self.pi05 = config.pi05
-        self.insulate = config.insulate
         paligemma_config = _gemma.get_config(config.paligemma_variant)
         action_expert_config = _gemma.get_config(config.action_expert_variant)
         # TODO: rewrite gemma in NNX. For now, use bridge.
@@ -343,8 +342,7 @@ class Pi0(_model.BaseModel):
 
     def compute_target_loss(self, rng, observation, actions, *, train=False):
         """The flow loss beside the backbone's cross-entropy on the target tokens, from one backbone pass over
-        [images | prompt | targets] and one action expert pass over the images' and prompt's keys and values, through a
-        stop_gradient when the model insulates (knowledge insulation).
+        [images | prompt | targets] and one action expert pass over the images' and prompt's keys and values.
 
         Returns the flow loss [b, ah], each target token's cross-entropy [b, t] (target_ce averages it), each target
         token's log-partition [b, t] (the z-loss's), and the stage head's logits."""
@@ -367,8 +365,6 @@ class Pi0(_model.BaseModel):
         nll = log_z - picked
 
         prefix_kv = jax.tree.map(lambda x: x[:, :, :n_prefix], kv_cache)
-        if self.insulate:
-            prefix_kv = jax.lax.stop_gradient(prefix_kv)
         expert_mask = jnp.concatenate(
             [
                 einops.repeat(prefix_mask, "b p -> b s p", s=suffix_tokens.shape[1]),

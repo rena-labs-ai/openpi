@@ -43,8 +43,8 @@ def test_a_no_loss_span_is_seen_as_the_unmarked_text_but_not_trained_on():
     tokenizer = _tokenizer.KITargetTokenizer(max_len=32)
     sentencepiece = tokenizer._tokenizer  # noqa: SLF001
     box = "<loc0001><loc0002><loc0003><loc0004>"
-    tokens, mask, loss_mask = tokenizer.tokenize(f"Right: {box} Left:⟦ none⟧ Wrist: {box}", None)
-    plain, plain_mask, _ = tokenizer.tokenize(f"Right: {box} Left: none Wrist: {box}", None)
+    tokens, mask, loss_mask = tokenizer.tokenize(f"Right: {box} Left:⟦ none⟧ Wrist: {box}")
+    plain, plain_mask, _ = tokenizer.tokenize(f"Right: {box} Left: none Wrist: {box}")
     assert (tokens == plain).all()
     assert (mask == plain_mask).all()
     assert [sentencepiece.id_to_piece(int(t)) for t in tokens[mask & ~loss_mask]] == ["▁none"]
@@ -53,7 +53,7 @@ def test_a_no_loss_span_is_seen_as_the_unmarked_text_but_not_trained_on():
 
 def test_truncation_cuts_the_loss_mask_with_the_tokens():
     tokenizer = _tokenizer.KITargetTokenizer(max_len=3)
-    tokens, mask, loss_mask = tokenizer.tokenize("Left:⟦ none⟧ Wrist:", None)
+    tokens, mask, loss_mask = tokenizer.tokenize("Left:⟦ none⟧ Wrist:")
     sentencepiece = tokenizer._tokenizer  # noqa: SLF001
     assert [sentencepiece.id_to_piece(int(t)) for t in tokens] == ["Left", ":", "▁none"]
     assert mask.tolist() == [True, True, True]

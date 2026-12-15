@@ -462,7 +462,6 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                 "prompt_state 'measured' needs anchor 'command': with anchor 'state' the state is measured"
             )
         targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
-        fast = targets and model_config.fast_targets
         repack_transform = _transforms.Group(
             inputs=[
                 _transforms.RepackTransform(
@@ -503,21 +502,12 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             self.action_norm == "per_timestep"
         ):
             raise ValueError(f"{base.asset_id}'s action norm stats are not {self.action_norm}")
-        fast_stats = None
-        if base.norm_stats is not None:
-            fast_stats = base.norm_stats.get("fast_actions") if fast else None
-            if fast and fast_stats is None:
-                raise ValueError(f"{base.asset_id}'s norm stats have no fast_actions: rerun compute_rena_norm_stats.py")
-            base = dataclasses.replace(
-                base, norm_stats={k: v for k, v in base.norm_stats.items() if k != "fast_actions"}
-            )
         delta_action_mask = _transforms.make_bool_mask(6, -1)
         data_transforms = _transforms.Group(
             inputs=[
                 *([rena_policy.AnchorOnCommand(measured_prompt=self.prompt_state == "measured")] if command else []),
                 rena_policy.RenaInputs(),
                 _transforms.DeltaActions(delta_action_mask),
-                *([_transforms.FASTActions(fast_stats)] if fast_stats is not None else []),
             ],
             outputs=[_transforms.AbsoluteActions(delta_action_mask), rena_policy.RenaOutputs()],
         )
@@ -785,7 +775,7 @@ def _rena(
     action_norm: Literal["global", "per_timestep"] = "global",
     repo_id: str = "rena/rena_autolabel_v3",
     drop_stepped: bool = False,
-    targets: Literal["none", "ki", "cotrain"] = "none",
+    targets: Literal["none", "cotrain"] = "none",
     site_holdout: tuple[str, ...] = (),
     vl_datasets: tuple[str, ...] = (),
     vl_share: float = 0.0,
@@ -796,9 +786,8 @@ def _rena(
     stage head as rena-training trains it. With state, the state is in the prompt, left out of a fifth of training
     prompts; without, the model never sees it. Serving builds each model from the config it trained with.
 
-    targets "ki": the backbone learns annotations and FAST tokens apart from the action expert (knowledge insulation);
-    "cotrain": it learns annotations and the vision-language datasets' answers while the flow loss trains it too, at
-    TRI's weight.
+    targets "cotrain": the backbone learns annotations and the vision-language datasets' answers while the flow loss
+    trains it too, at TRI's weight.
 
     lora: the Gemma backbone trains through rank-32 LoRA at ten times the learning rate, the vision encoder, action
     expert and heads in full."""
@@ -809,8 +798,6 @@ def _rena(
         num_stage_classes=7,  # len(rena_task_grammar.STAGES)
         discrete_state_input=state,
         language_targets=targets != "none",
-        insulate=targets == "ki",
-        fast_targets=targets == "ki",
     )
     return TrainConfig(
         name=name,
@@ -833,7 +820,7 @@ def _rena(
         weight_loader=weight_loaders.CheckpointWeightLoader(
             "gs://openpi-assets/checkpoints/pi05_base/params", paligemma_locs=targets != "none"
         ),
-        optimizer=_optimizer.AdamW(clip_per_module=targets == "ki", lora_lr_scale=10.0 if lora else 1.0),
+        optimizer=_optimizer.AdamW(lora_lr_scale=10.0 if lora else 1.0),
         stage_loss_weight=0.03,
         target_loss_weight=0.02 if targets == "cotrain" else 1.0,
         holdout_interval=1000 if split == "train" else 0,
@@ -1274,17 +1261,9 @@ _CONFIGS = [
         for name, kw in (
             ("pi05_rena_ho_boximg_nostepped", {"drop_stepped": True}),
             ("pi05_rena_ho_boximg_interp", {"repo_id": "rena/rena_autolabel_v3_interp"}),
-            (
-                "pi05_rena_ho_ki",
-                {"repo_id": "rena/rena_autolabel_v3_interp", "targets": "ki"},
-            ),
             # v4 (v3 merged with the next labelled batch by merge_rena_datasets.py) without the Toronto office, scored
             # on it apart
             ("pi05_rena_tor_interp", {"repo_id": "rena/rena_autolabel_v4_interp", "site_holdout": TORONTO}),
-            (
-                "pi05_rena_tor_ki",
-                {"repo_id": "rena/rena_autolabel_v4_interp", "site_holdout": TORONTO, "targets": "ki"},
-            ),
         )
     ),
     # co-trained as TRI's LBMs are: annotations and vision-language data through a backbone the flow trains too, with

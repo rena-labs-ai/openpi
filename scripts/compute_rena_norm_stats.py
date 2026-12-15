@@ -17,7 +17,6 @@ import numpy as np
 import pandas as pd
 import tyro
 
-import openpi.models.pi0_config as pi0_config
 import openpi.policies.rena_policy as rena_policy
 import openpi.shared.download as download
 import openpi.shared.normalize as normalize
@@ -59,7 +58,6 @@ def cache_key(config: _config.TrainConfig, data_config: _config.DataConfig, file
         "anchor": factory.anchor,
         "action_norm": factory.action_norm,
         "prompt_state": factory.prompt_state,
-        "fast": fast_stats(config),
         "code": [
             pathlib.Path(__file__).read_text(),
             *(inspect.getsource(c) for c in (rena_policy.SplitPrevAction, rena_policy.AnchorOnCommand)),
@@ -67,11 +65,6 @@ def cache_key(config: _config.TrainConfig, data_config: _config.DataConfig, file
         ],
     }
     return hashlib.sha256(json.dumps(parts).encode()).hexdigest()[:16]
-
-
-def fast_stats(config: _config.TrainConfig) -> bool:
-    model = config.model
-    return isinstance(model, pi0_config.Pi0Config) and bool(model.language_targets and model.fast_targets)
 
 
 def compute(config: _config.TrainConfig, data_config: _config.DataConfig, files: list[pathlib.Path]) -> dict:
@@ -92,8 +85,6 @@ def compute(config: _config.TrainConfig, data_config: _config.DataConfig, files:
     }
     if factory.prompt_state == "measured":  # the prompt's state is the measured joints, as recorded
         norm["prompt_state"] = stats(np.concatenate(measured), 0)
-    if fast_stats(config):
-        norm["fast_actions"] = stats(action.reshape(-1, action.shape[-1]), 0)
     print(f"{len(states)} episodes, {len(state)} frames, actions {action.shape[1:]} ({factory.action_norm})")
     return norm
 

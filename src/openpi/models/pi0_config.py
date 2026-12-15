@@ -34,12 +34,8 @@ class Pi0Config(_model.BaseModelConfig):
     # rena sets this from rena_task_grammar.STAGES; 3 is every checkpoint trained before that table.
     num_stage_classes: int = 3
     # Language targets (pi05 only): the backbone also trains on cross-entropy over target tokens after the prompt, an
-    # annotation and, with fast_targets, the action chunk's FAST tokens (Pi0.compute_target_loss).
+    # annotation, while the flow loss trains it too (Pi0.compute_target_loss).
     language_targets: bool = False
-    # The action expert reads the backbone through a stop_gradient, so the flow loss leaves the backbone alone:
-    # knowledge insulation. Off, the flow loss trains the backbone too, as plain co-training does.
-    insulate: bool = True
-    fast_targets: bool = True
     # Length the target tokens are padded to (tokenizer.KITargetTokenizer).
     max_target_len: int = 128
 
