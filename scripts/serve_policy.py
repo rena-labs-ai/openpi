@@ -5,6 +5,7 @@ import enum
 import functools
 import json
 import logging
+import os
 import pathlib
 import socket
 import time
@@ -412,6 +413,9 @@ def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA
     .jpg). A box smaller than min_box_area counts as no box; one smaller than MIN_BOX_AREA is grown to it (grow_box).
     Named, the same question also asks Gemini to name what it boxed (ask_frames_named), and the locate answers the boxes
     and the name."""
+    # autolabel_pointing.Gemini exits the process without a key; a missing one must stop startup, not the first trial.
+    if not os.environ.get("GEMINI_API_KEY"):
+        raise ValueError("box variants ask Gemini: set GEMINI_API_KEY")
     boxes_dir.mkdir(parents=True, exist_ok=True)
 
     def locate(images: dict, command: str, what: str) -> dict:

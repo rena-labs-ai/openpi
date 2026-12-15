@@ -210,10 +210,17 @@ def _fake_gemini(monkeypatch):
         "image_2": None,
         "image_1": {"point": [0, 0], "box": SPECK},
     }
+    monkeypatch.setenv("GEMINI_API_KEY", "test")
     monkeypatch.setattr(
         serve_policy.pointing, "ask_frames", lambda frames, command, what, thinking: (answer, {"tokens": 1})
     )
     return answer
+
+
+def test_box_variants_without_a_gemini_key_fail_at_startup(monkeypatch, tmp_path):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        serve_policy.gemini_locate(tmp_path)
 
 
 def test_a_sim_lego_keeps_its_base_box_that_a_robot_would_drop_grown_to_the_robots_smallest(monkeypatch, tmp_path):

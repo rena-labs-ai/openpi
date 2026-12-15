@@ -26,9 +26,7 @@ code)
     sha=$(git rev-parse --short HEAD)
     git archive HEAD | ssh "$H" "set -e; cd /opt/vla-dev/serve
         find . -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} +
-        tar -x; echo $sha > COMMIT; GIT_LFS_SKIP_SMUDGE=1 ~/.local/bin/uv sync --frozen -q
-        # rena-autolabel's Gemini code (on PYTHONPATH) loads .env with it; openpi's lock lacks it.
-        ~/.local/bin/uv pip install -q python-dotenv"
+        tar -x; echo $sha > COMMIT; GIT_LFS_SKIP_SMUDGE=1 ~/.local/bin/uv sync --frozen -q"
     restart ;;
 ckpt)
     src=${2:?SRC}; dst=/opt/vla-dev/ckpts/${3:?EXP/STEP}
