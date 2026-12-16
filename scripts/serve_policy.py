@@ -243,11 +243,11 @@ def ask_frames_by_camera(frames: dict, command: str, what: str) -> tuple[dict, d
         r = reply.get(key) or {}
         p, b = r.get("point") or [], r.get("box_2d") or []
         visible = r.get("visible") and len(p) == 2 and len(b) == 4
-        answer[c] = (
-            {"point": [p[1] / 1000, p[0] / 1000], "box": [b[1] / 1000, b[0] / 1000, b[3] / 1000, b[2] / 1000]}
-            if visible
-            else None
-        )
+        if not visible:
+            answer[c] = None
+            continue
+        (y0, y1), (x0, x1) = sorted((b[0], b[2])), sorted((b[1], b[3]))
+        answer[c] = {"point": [p[1] / 1000, p[0] / 1000], "box": [x0 / 1000, y0 / 1000, x1 / 1000, y1 / 1000]}
     return answer, gem.last_usage
 
 

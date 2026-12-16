@@ -234,6 +234,14 @@ def test_gemini_answers_by_camera_name_so_each_box_lands_on_its_own_camera_and_s
     assert sorted(schema["required"]) == ["left_base_camera", "right_base_camera", "wrist_camera"]
 
 
+def test_a_gemini_box_with_its_corners_swapped_is_put_in_order(monkeypatch, tmp_path):
+    y0, x0, y1, x1 = (round(v * 1000) for v in (LEGO[1], LEGO[0], LEGO[3], LEGO[2]))
+    swapped = {"visible": True, "point": [(y0 + y1) // 2, (x0 + x1) // 2], "box_2d": [y1, x1, y0, x0]}
+    _fake_gemini(monkeypatch, {"left_base_camera": swapped})
+    found = serve_policy.gemini_locate(tmp_path)(_images(), "pick up the lego", "the lego")
+    assert found["image_2"] == pytest.approx(LEGO)
+
+
 def test_each_gemini_call_keeps_the_frames_it_saw_beside_its_whole_answer(monkeypatch, tmp_path):
     _fake_gemini(monkeypatch, {})
     locate = serve_policy.gemini_locate(tmp_path)
