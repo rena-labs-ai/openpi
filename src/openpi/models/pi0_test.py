@@ -10,6 +10,7 @@ import pytest
 from openpi.models import model as _model
 from openpi.models.pi0 import LOC0
 from openpi.models.pi0 import masked_mean_pool
+from openpi.models.pi0 import prefix_weights
 from openpi.models.pi0 import stage_ce_and_acc
 from openpi.models.pi0 import target_ce
 from openpi.models.pi0 import target_masks
@@ -231,3 +232,44 @@ def test_decoded_text_starts_with_the_decoded_locs_wherever_the_backbone_prefers
     first_is_loc = (text[:, 0] >= LOC0) & (text[:, 0] < LOC0 + 1024)
     np.testing.assert_array_equal(text[first_is_loc, 0], locs[first_is_loc, 0])
     assert (text[~first_is_loc, 0] != locs[~first_is_loc, 0]).all()
+
+
+def test_prefix_weights_keep_the_delayed_steps_and_fade_to_the_horizon():
+    w = np.asarray(prefix_weights(jnp.int32(2), jnp.int32(6), 10))
+    np.testing.assert_allclose(w[:2], 1.0)
+    assert np.all(np.diff(w[1:6]) < 0)
+    np.testing.assert_allclose(w[6:], 0.0)
+
+
+def _realtime(weights_end, max_guidance_weight=5.0):
+    config = _pi0_config.Pi0Config(
+        pi05=True, paligemma_variant="dummy", action_expert_variant="dummy", action_horizon=8, max_token_len=8
+    )
+    model = config.create(jax.random.key(0))
+    obs = config.fake_obs()
+    noise = jax.random.normal(jax.random.key(1), (1, config.action_horizon, config.action_dim))
+    previous = jnp.full((1, config.action_horizon, config.action_dim), 0.5)
+    plain, plain_stage = model.sample_actions_and_stage(jax.random.key(2), obs, noise=noise)
+    guided, guided_stage = model.sample_actions_realtime_and_stage(
+        jax.random.key(2),
+        obs,
+        previous,
+        jnp.int32(min(3, weights_end)),
+        jnp.int32(weights_end),
+        max_guidance_weight=max_guidance_weight,
+        noise=noise,
+    )
+    return np.asarray(plain), np.asarray(guided), np.asarray(previous), plain_stage, guided_stage
+
+
+def test_a_realtime_chunk_ignoring_the_previous_one_is_the_plain_chunk():
+    plain, guided, _, plain_stage, guided_stage = _realtime(weights_end=0)
+    np.testing.assert_allclose(guided, plain, atol=1e-5)
+    np.testing.assert_allclose(guided_stage, plain_stage)
+
+
+def test_a_realtime_chunk_follows_the_previous_one_on_its_delayed_steps():
+    plain, guided, previous, _, _ = _realtime(weights_end=8)
+    off_plain = np.abs(plain[:, :3] - previous[:, :3]).mean()
+    off_guided = np.abs(guided[:, :3] - previous[:, :3]).mean()
+    assert off_guided < 0.5 * off_plain, (off_guided, off_plain)
