@@ -1,16 +1,13 @@
 """See _CONFIGS for the list of available configs."""
 
 import abc
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 import dataclasses
 import difflib
-import json
 import logging
 import pathlib
 from typing import Any, Literal, Protocol, TypeAlias
-import zlib
 
-from autolabel_prompts import Mix
 import etils.epath as epath
 import flax.nnx as nnx
 from typing_extensions import override
@@ -30,7 +27,6 @@ import openpi.training.droid_rlds_dataset as droid_rlds_dataset
 import openpi.training.misc.polaris_config as polaris_config
 import openpi.training.misc.roboarena_config as roboarena_config
 import openpi.training.optimizer as _optimizer
-import openpi.training.rena_stepped as rena_stepped
 import openpi.training.weight_loaders as weight_loaders
 import openpi.transforms as _transforms
 
@@ -72,9 +68,6 @@ class DataConfig:
     repo_id: str | None = None
     # List of episode indices to include. If None, all episodes are used.
     episodes: Sequence[int] | None = None
-    # A JSON file beside this module of {task: {"weight", "episodes"}} the training frames are drawn by, task first
-    # (data_loader.TaskBalancedDataset); None draws them evenly.
-    task_weights: str | None = None
     # Local root directory for the dataset. If set, loads from disk instead of HF Hub.
     root: str | None = None
     # Directory within the assets directory containing the data assets.
@@ -101,17 +94,6 @@ class DataConfig:
 
     # If true, will use the LeRobot dataset task to define the prompt.
     prompt_from_task: bool = False
-    # Steps before the frame that each action sequence also carries, for transforms that read earlier actions.
-    action_lookback: int = 0
-    # Vision-language datasets (training.vl_data, under HF_LEROBOT_HOME) mixed into training, and the share of
-    # samples drawn from them.
-    vl_datasets: Sequence[str] = ()
-    vl_share: float = 0.0
-    # Each vision-language dataset's weight within vl_share; even when empty.
-    vl_weights: Sequence[float] = ()
-    # The share of the vision-language datasets' samples that name and box their object asked as overlays
-    # (vl_data.VLDataset).
-    vl_overlay: float = 0.0
 
     # Only used for RLDS data loader (ie currently only used for DROID).
     rlds_data_dir: str | None = None
@@ -155,11 +137,6 @@ class ModelTransformFactory(GroupFactory):
                         _transforms.TokenizePrompt(
                             _tokenizer.PaligemmaTokenizer(model_config.max_token_len),
                             discrete_state_input=model_config.discrete_state_input,
-                        ),
-                        *(
-                            [_transforms.TokenizeTargets(_tokenizer.TargetTokenizer(model_config.max_target_len))]
-                            if model_config.language_targets
-                            else []
                         ),
                         _transforms.PadStatesAndActions(model_config.action_dim),
                     ],
@@ -385,165 +362,25 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
 
 @dataclasses.dataclass(frozen=True)
 class LeRobotRenaDataConfig(DataConfigFactory):
-    """A dataset rena-autolabel wrote (autolabel/write_dataset.py): renav2 recordings with their labels in
-    meta/autolabel.jsonl, which give each frame's prompt (rena_policy.AutolabelPrompt). Actions are absolute joint
-    targets in the data and deltas from the chunk's first state for the model, the gripper absolute."""
-
-    # Share of training frames whose prompt leaves the state out.
-    state_dropout: float = 0.0
-    # Where the target boxes reach the policy: as <loc> tokens in the prompt, drawn on the camera images, or nowhere.
-    boxes_in: Literal["text", "image", "none"] = "text"
-    # The episodes to use: all, or rena_split's train, holdout or site part.
-    split: Literal["all", "train", "holdout", "site"] = "all"
-    # Deployments (autolabel.jsonl's dataset) held out whole, as the site split: an office the model never trains in.
-    site_holdout: tuple[str, ...] = ()
-    # What each chunk's joint actions are relative to: the measured joints at its first frame, or the joint targets
-    # commanded the step before (rena_policy.AnchorOnCommand), which carry no tracking lag or sag.
-    anchor: Literal["state", "command"] = "state"
-    # The joints the prompt's state shows with anchor "command": that command, or the measured joints
-    # (rena_policy.AnchorOnCommand.measured_prompt).
-    prompt_state: Literal["command", "measured"] = "command"
-    # A JSON list beside this module of episodes left out of the train split, as recordings whose measured joints are
-    # wrong. The holdouts keep them, so every config scores the same frames.
-    exclude_episodes: str | None = None
-    # Action norm stats over all steps of a chunk, or one per step, as scripts/compute_rena_norm_stats.py writes them.
-    action_norm: Literal["global", "per_timestep"] = "global"
-    # Leave the recordings whose joint commands step (rena_stepped) out of training; the holdout keeps them.
-    drop_stepped: bool = False
-    vl_datasets: Sequence[str] = ()
-    vl_share: float = 0.0
-    vl_weights: Sequence[float] = ()
-    # Each grounding task's share of the robot frames (rena_policy.AutolabelPrompt.tasks).
-    tasks: Mapping[str, float] = dataclasses.field(default_factory=dict)
-    # The tasks' inventory moments' file beside the labels (rena_policy.AutolabelPrompt.inventory).
-    inventory: str = "inventory.jsonl"
-    # The share of the vision-language datasets' samples that name and box their object asked as overlays
-    # (vl_data.overlay).
-    vl_overlay: float = 0.0
-    # The share of a pick-and-place recording's frames holding its object that are prompted with the pick skill and
-    # train the stage head alone (rena_policy.AutolabelPrompt.pick_when_holding).
-    pick_when_holding: float = 0.0
-    # How long after pick done a pick-and-place recording's pick prompt runs, its action chunks held from there
-    # (rena_policy.AutolabelPrompt.pick_tail_s).
-    pick_tail_s: float = 0.0
-    # The robot frames' prompt mix and per-camera box dropout (rena_policy.AutolabelPrompt.prompt_mix, box_dropout).
-    prompt_mix: Mix | None = None
-    box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
-    # When box prompts' boxes were seen and the pick/place prompt overlap (rena_policy.AutolabelPrompt.box_timing,
-    # overlap_s).
-    box_timing: Literal["requery", "sticky"] = "requery"
-    overlap_s: tuple[float, float] = (0.0, 0.0)
-    # DataConfig.task_weights.
-    task_weights: str | None = None
-    action_sequence_keys: Sequence[str] = ("action",)
-
-    @property
-    def dataset_dir(self) -> pathlib.Path:
-        """Where the dataset is read from: base_config's root when it sets one, else LeRobot's cache."""
-        from lerobot.common.constants import HF_LEROBOT_HOME
-
-        root = self.base_config.root if self.base_config else None
-        return pathlib.Path(root) if root else HF_LEROBOT_HOME / self.repo_id
+    """Serving a renav2 policy trained on a dataset rena-autolabel wrote. Its actions are relative to the joint targets
+    commanded the step before (rena_policy.AnchorOnCommand), the gripper absolute, and its target boxes are drawn on the
+    camera images (rena_policy.StaticBoxes)."""
 
     @override
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
-        labels = self.dataset_dir / "meta/autolabel.jsonl"
-        # A serving host builds this config without the dataset; training without the labels fails at its first prompt.
-        split = rena_split(labels, self.site_holdout) if labels.exists() else None
-        episodes = None if split is None or self.split == "all" else split[self.split]
-        if episodes is not None and self.exclude_episodes is not None and self.split == "train":
-            episodes = episodes - set(json.loads((pathlib.Path(__file__).parent / self.exclude_episodes).read_text()))
-        if split is not None and self.drop_stepped and self.split == "train":
-            kept = split["train"] | split["holdout"] if episodes is None else episodes
-            episodes = kept - rena_stepped.stepped_episodes(self.dataset_dir)
-        command = self.anchor == "command"
-        if self.prompt_state == "measured" and not command:
-            raise ValueError(
-                "prompt_state 'measured' needs anchor 'command': with anchor 'state' the state is measured"
-            )
-        targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
-        repack_transform = _transforms.Group(
-            inputs=[
-                _transforms.RepackTransform(
-                    {
-                        **{
-                            f"observation.images.{cam}": f"observation.images.{cam}"
-                            for cam in rena_policy.CAMERAS.values()
-                        },
-                        "observation.state": "observation.state",
-                        "actions": "action",
-                        "prompt": "prompt",
-                        "task_stage": "observation.task_stage",
-                        "episode_index": "episode_index",
-                        "frame_index": "frame_index",
-                    }
-                ),
-                rena_policy.AutolabelPrompt(
-                    str(labels),
-                    state_dropout=self.state_dropout,
-                    boxes_in=self.boxes_in,
-                    annotate=targets,
-                    state_in_prompt=model_config.discrete_state_input,
-                    tasks=self.tasks if targets else {},
-                    inventory=self.inventory,
-                    pick_when_holding=self.pick_when_holding,
-                    prompt_mix=self.prompt_mix,
-                    box_dropout=self.box_dropout,
-                    box_timing=self.box_timing,
-                    overlap_s=self.overlap_s,
-                    pick_tail_s=self.pick_tail_s,
-                    action_lookback=1 if command else 0,
-                ),
-                *([rena_policy.SplitPrevAction()] if command else []),
-            ]
-        )
-        base = self.create_base_config(assets_dirs, model_config)
-        if base.norm_stats is not None and (base.norm_stats["actions"].q01.ndim == 2) != (
-            self.action_norm == "per_timestep"
-        ):
-            raise ValueError(f"{base.asset_id}'s action norm stats are not {self.action_norm}")
         delta_action_mask = _transforms.make_bool_mask(6, -1)
-        data_transforms = _transforms.Group(
-            inputs=[
-                *([rena_policy.AnchorOnCommand(measured_prompt=self.prompt_state == "measured")] if command else []),
-                rena_policy.RenaInputs(),
-                _transforms.DeltaActions(delta_action_mask),
-            ],
-            outputs=[_transforms.AbsoluteActions(delta_action_mask), rena_policy.RenaOutputs()],
-        )
         return dataclasses.replace(
-            base,
-            repack_transforms=repack_transform,
-            data_transforms=data_transforms,
+            self.create_base_config(assets_dirs, model_config),
+            data_transforms=_transforms.Group(
+                inputs=[
+                    rena_policy.AnchorOnCommand(),
+                    rena_policy.RenaInputs(),
+                    _transforms.DeltaActions(delta_action_mask),
+                ],
+                outputs=[_transforms.AbsoluteActions(delta_action_mask), rena_policy.RenaOutputs()],
+            ),
             model_transforms=ModelTransformFactory()(model_config),
-            action_sequence_keys=self.action_sequence_keys,
-            episodes=None if episodes is None else sorted(episodes),
-            task_weights=self.task_weights,
-            action_lookback=1 if command else 0,
-            vl_datasets=self.vl_datasets,
-            vl_share=self.vl_share,
-            vl_weights=self.vl_weights,
-            vl_overlay=self.vl_overlay if targets else 0.0,
         )
-
-
-# The Toronto office's robots, rena_06 and rena_08 (rena-dev/robots.yaml).
-TORONTO = ("deployment/01KSMZ6GX7YB9T9TBA54R7GD2C", "deployment/01KW2PT72APBHHTCN8KT3FWR8T")
-
-
-def rena_split(labels_path: pathlib.Path | str, site: Sequence[str] = ()) -> dict[str, set[int]]:
-    """rena-autolabel's episodes split by recording: the site's deployments whole, then about one in twenty of the rest
-    held out, chosen by a hash of the recording's source key, so a recording stays on its side when the dataset is
-    rewritten with others."""
-    split = {"train": set(), "holdout": set(), "site": set()}
-    for line in pathlib.Path(labels_path).read_text().splitlines():
-        rec = json.loads(line)
-        if rec["dataset"] in site:
-            part = "site"
-        else:
-            part = "holdout" if zlib.crc32(rec["source_key"].encode()) % 20 == 0 else "train"
-        split[part].add(rec["episode_index"])
-    return split
 
 
 @dataclasses.dataclass(frozen=True)
@@ -679,14 +516,6 @@ class TrainConfig:
     lr_schedule: _optimizer.LRScheduleConfig = dataclasses.field(default_factory=_optimizer.CosineDecaySchedule)
     optimizer: _optimizer.OptimizerConfig = dataclasses.field(default_factory=_optimizer.AdamW)
     ema_decay: float | None = 0.99
-    # Weight of the stage head's cross-entropy (pi0.Pi0.compute_loss_and_stage) added to the flow loss; 0 trains
-    # without it, and with it every batch needs observation task_stage.
-    stage_loss_weight: float = 0.0
-    # Weight of the backbone's cross-entropy on target tokens against the flow loss (Pi0Config.language_targets).
-    target_loss_weight: float = 1.0
-    # Weight of the z-loss on the target tokens' log-partition (mean log Z squared), apart from target_loss_weight;
-    # FineART (arXiv 2609.36416, A.3) keeps PaliGemma's 257K-token head's log Z from drifting with 1e-4.
-    text_z_loss_weight: float = 0.0
 
     # Specifies which weights should be frozen.
     freeze_filter: tyro.conf.Suppress[Filter] = dataclasses.field(default_factory=nnx.Nothing)
@@ -715,16 +544,6 @@ class TrainConfig:
     save_interval: int = 1000
     # If set, any existing checkpoints matching step % keep_period == 0 will not be deleted.
     keep_period: int | None = 5000
-    # Steps between scores on the data config's holdout (training.holdout), with the weights a checkpoint would save;
-    # 0 for none. The holdout is at most holdout_frames frames, spread evenly over it.
-    holdout_interval: int = 0
-    holdout_frames: int = 512
-    # Vision-language datasets of "detect <name>" frames scored with the holdout: the target's cross-entropy and the
-    # greedily decoded box against the target's (training.holdout.Detect).
-    detect_holdouts: Sequence[str] = ()
-    # Vision-language datasets whose targets' cross-entropy alone is scored with the holdout, at most holdout_frames of
-    # each (training.holdout.load_language), such as the held-out episodes of the Argus sets (vl/argus_*/val).
-    language_holdouts: Sequence[str] = ()
 
     # If true, will overwrite the checkpoint directory if it already exists.
     overwrite: bool = False
@@ -763,198 +582,6 @@ class TrainConfig:
     def __post_init__(self) -> None:
         if self.resume and self.overwrite:
             raise ValueError("Cannot resume and overwrite at the same time.")
-
-
-def _rena(
-    name: str,
-    *,
-    state: bool,
-    boxes_in: Literal["text", "image", "none"] = "text",
-    split: Literal["all", "train", "holdout"] = "all",
-    anchor: Literal["state", "command"] = "state",
-    action_norm: Literal["global", "per_timestep"] = "global",
-    repo_id: str = "rena/rena_autolabel_v3",
-    drop_stepped: bool = False,
-    cotrain: bool = False,
-    site_holdout: tuple[str, ...] = (),
-    vl_datasets: tuple[str, ...] = (),
-    vl_share: float = 0.0,
-    vl_weights: tuple[float, ...] = (),
-    lora: bool = False,
-) -> TrainConfig:
-    """Full fine-tuning of pi0.5 on rena-autolabel's dataset, with openpi's default schedule, batch and EMA, and the
-    stage head as rena-training trains it. With state, the state is in the prompt, left out of a fifth of training
-    prompts; without, the model never sees it. Serving builds each model from the config it trained with.
-
-    cotrain: the backbone learns annotations and the vision-language datasets' answers while the flow loss trains it
-    too, at TRI's weight.
-
-    lora: the Gemma backbone trains through rank-32 LoRA at ten times the learning rate, the vision encoder, action
-    expert and heads in full."""
-    model = pi0_config.Pi0Config(
-        pi05=True,
-        paligemma_variant="gemma_2b_lora32" if lora else "gemma_2b",
-        action_horizon=50,
-        num_stage_classes=7,  # len(rena_task_grammar.STAGES)
-        discrete_state_input=state,
-        language_targets=cotrain,
-    )
-    return TrainConfig(
-        name=name,
-        model=model,
-        freeze_filter=model.get_freeze_filter() if lora else nnx.Nothing(),
-        data=LeRobotRenaDataConfig(
-            repo_id=repo_id,
-            base_config=DataConfig(prompt_from_task=True),
-            state_dropout=0.2 if state else 0.0,
-            boxes_in=boxes_in,
-            split=split,
-            anchor=anchor,
-            action_norm=action_norm,
-            drop_stepped=drop_stepped,
-            site_holdout=site_holdout,
-            vl_datasets=vl_datasets,
-            vl_share=vl_share,
-            vl_weights=vl_weights,
-        ),
-        weight_loader=weight_loaders.CheckpointWeightLoader(
-            "gs://openpi-assets/checkpoints/pi05_base/params", paligemma_locs=cotrain
-        ),
-        optimizer=_optimizer.AdamW(lora_lr_scale=10.0 if lora else 1.0),
-        stage_loss_weight=0.03,
-        target_loss_weight=0.02 if cotrain else 1.0,
-        holdout_interval=1000 if split == "train" else 0,
-        # our scenes' objects, then COCO's, to see whether grounding in general holds
-        detect_holdouts=("vl/rena_inventory_toronto", "vl/rena_inventory_holdout", "vl/refcoco_val") if cotrain else (),
-        fsdp_devices=4,
-        num_workers=8,
-    )
-
-
-# The Argus sets filmed by several cameras: a scene camera and a wrist camera per arm, or a camera per gripper.
-# galaxea's labels are CC BY-NC-SA: for experiments only, to drop before training a production model.
-ARGUS_MULTI_CAMERA = ("abc130k", "fastumi", "galaxea", "habit", "molmo", "realomin")
-
-
-# Each Pantheon set's weight within the grounding configs' Pantheon share (galaxea: experiments only, as above).
-PANTHEON_WEIGHTS = {
-    "molmo": 0.27,
-    "realomin": 0.18,
-    "abc130k": 0.12,
-    "galaxea": 0.12,
-    "habit": 0.08,
-    "fastumi": 0.07,
-    "openaoe": 0.05,
-    "genhumanego": 0.05,
-    "egocentric100k": 0.05,
-}
-# The grounding configs' robot-frame prompts: mostly box prompts, as the deployed grounder sends them, of which more
-# name the target by its box alone.
-GROUNDING_MIX = Mix(task=0.05, skill=0.15, boxes=0.80, nameless=0.375)
-# The deployed grounder boxes the target on the wrist camera in every eval trial, on the right 92% and the left 76%.
-GROUNDING_BOX_DROPOUT = {"image_0": 0.15, "image_2": 0.15, "image_1": 0.05}
-# Tuned by scripts/rena_prompt_shares.py for overlay 3%, swap 2% and detect 1% of all training samples. Overlay fits
-# 88% of the robot frames, detect 5.4% and swap 2.1%, all of them detect frames: swap reaches at most 1.9% of all
-# samples even drawn alone, so detect is set for its 1% and swap takes the rest of the draw, 1.5%.
-GROUNDING_TASKS = {"overlay": 0.04, "swap": 0.78, "detect": 0.18}
-# The grounding tasks' inventory: the moments with rena-al's missing-view labels and category weights
-# (scripts/prepare_rena_inventory.py --views ... --out inventory_views.jsonl).
-GROUNDING_INVENTORY = "inventory_views.jsonl"
-# The grounding tasks' held-out frames, prompted from that inventory with every camera written
-# (scripts/prepare_dense_data.py tasks --inventory inventory_views.jsonl --out $HF_LEROBOT_HOME/vl/views).
-GROUNDING_HOLDOUTS = tuple(
-    f"vl/views/rena_{task}_{part}" for task in ("swap", "overlay", "mvdetect") for part in ("toronto", "holdout")
-)
-
-
-def _rena_grounding(
-    name: str,
-    *,
-    lora: bool = False,
-    pick_tail: bool = False,
-    toronto: bool = False,
-    sticky: bool = False,
-    balance: bool = False,
-    measured_prompt: bool = False,
-    repo_id: str = "rena/rena_autolabel_v4_interp",
-) -> TrainConfig:
-    """The grounding recipe: the robot frames mostly prompted with boxes, some cameras' boxes left out as the deployed
-    grounder misses them, and a few frames teaching the backbone to locate objects (rena_policy.TASKS); the VL share on
-    boxes with names (Pantheon's and our episodes' dense inventory boxes, RoboRefIt, RefCOCO), 30% of them asked as
-    overlays, beside the Pantheon subtask sets and RoboPoint's object points. Within the VL share: Pantheon 40% (each
-    set by PANTHEON_WEIGHTS, a quarter its subtask set and three quarters its dense boxes), RoboRefIt and our dense
-    boxes on all three cameras (vl/dense_rena_mv) 20% each, RoboPoint objects and RefCOCO 10% each. The grounding sets
-    are scored by their targets' cross-entropy (language_holdouts); decoded boxes on RefCOCO alone, as that score reads
-    a single box.
-
-    pick_tail: the pick prompt as production's pick episodes train it, running a second past pick done with its action
-    chunks held there, in place of the stage-only pick prompts while the object is held.
-
-    toronto: the Toronto deployments trained on too, and every held-out set the hashed holdout's alone.
-
-    sticky: each box prompt's boxes are those seen when its command was issued, as deployment keeps them, and the pick
-    and place prompts overlap from half a second before pick done to a second after it, training actions and stage on
-    both, in place of the stage-only pick prompts while the object is held.
-
-    balance: the robot frames drawn task by task (rena_task_weights_v4.json: object and container tasks at frames^0.5,
-    each object scaled by how much effort its grasps take in our recordings, upright and lying cans apart), and a
-    1e-4 z-loss on the target tokens.
-
-    measured_prompt: the prompt's state shows the measured joints in place of the last command, its actions still
-    relative to that command, trained without the recordings whose measured joint 1 does not follow its command
-    (rena_joint1_faults_v4.json)."""
-    if pick_tail and sticky:
-        raise ValueError(f"{name}: pick_tail and sticky both move the place skill's start around pick done")
-    pantheon = {}
-    for d, w in PANTHEON_WEIGHTS.items():
-        multi = d in ARGUS_MULTI_CAMERA
-        share = 0.4 * w / sum(PANTHEON_WEIGHTS.values())
-        pantheon[f"vl/argus_{d}_allcams" if multi else f"vl/argus_{d}"] = share / 4
-        pantheon[f"vl/dense_{d}_mv" if multi else f"vl/dense_{d}"] = share * 3 / 4
-    vl = {"vl/roborefit_train": 0.2, "vl/dense_rena_mv": 0.2, "vl/robopoint_object": 0.1, "vl/refcoco": 0.1} | pantheon
-    config = _rena(
-        name,
-        state=True,
-        boxes_in="image",
-        split="train",
-        anchor="command",
-        action_norm="per_timestep",
-        repo_id=repo_id,
-        site_holdout=() if toronto else TORONTO,
-        cotrain=True,
-        vl_datasets=tuple(vl),
-        vl_share=0.1,
-        vl_weights=tuple(vl.values()),
-        lora=lora,
-    )
-    data = dataclasses.replace(
-        config.data,
-        prompt_mix=GROUNDING_MIX,
-        box_dropout=GROUNDING_BOX_DROPOUT,
-        tasks=GROUNDING_TASKS,
-        inventory=GROUNDING_INVENTORY,
-        vl_overlay=0.3,
-        pick_when_holding=0.0 if pick_tail else 0.25,
-        pick_tail_s=1.0 if pick_tail else 0.0,
-    )
-    if sticky:
-        data = dataclasses.replace(data, box_timing="sticky", overlap_s=(0.5, 1.0), pick_when_holding=0.0)
-    if balance:
-        data = dataclasses.replace(data, task_weights="rena_task_weights_v4.json")
-    if measured_prompt:
-        data = dataclasses.replace(data, prompt_state="measured", exclude_episodes="rena_joint1_faults_v4.json")
-    return dataclasses.replace(
-        config,
-        batch_size=32,
-        text_z_loss_weight=1e-4 if balance else 0.0,
-        data=data,
-        language_holdouts=tuple(
-            h
-            for h in (*GROUNDING_HOLDOUTS, *(f"{d}/val" for d in pantheon))
-            if not (toronto and h.endswith("_toronto"))
-        ),
-        detect_holdouts=("vl/refcoco_val",),
-    )
 
 
 # Use `get_config` if you need to get a config by name in your code.
@@ -1163,21 +790,6 @@ _CONFIGS = [
         num_train_steps=30_000,
     ),
     #
-    # Rena configs.
-    #
-    _rena_grounding("pi05_rena_tor_cotrain_grounding"),
-    _rena_grounding("pi05_rena_tor_cotrain_grounding_lora", lora=True),
-    # pi05_rena_tor_cotrain_grounding with the pick prompt as production's pick episodes train it and the Toronto
-    # deployments trained on
-    _rena_grounding("pi05_rena_cotrain_grounding_mv_picktail", pick_tail=True, toronto=True),
-    # pi05_rena_cotrain_grounding_mv_picktail on v6: v4 and 837 newer deployment episodes, two robots more
-    _rena_grounding(
-        "pi05_rena_cotrain_grounding_mv_picktail_v6",
-        pick_tail=True,
-        toronto=True,
-        repo_id="rena/rena_autolabel_v6_interp",
-    ),
-    #
     # Fine-tuning Aloha configs.
     #
     # This is a test config that is used to illustate how train on a custom LeRobot dataset.
@@ -1380,6 +992,16 @@ _CONFIGS = [
         overwrite=True,
         exp_name="debug_pi05",
         wandb_enabled=False,
+    ),
+    #
+    # Rena configs.
+    #
+    # The grounding recipe's model, as served from its checkpoints: pi0.5 with the stage head over
+    # rena_task_grammar.STAGES and the state in the prompt.
+    TrainConfig(
+        name="pi05_rena_tor_cotrain_grounding",
+        model=pi0_config.Pi0Config(pi05=True, action_horizon=50, num_stage_classes=7, discrete_state_input=True),
+        data=LeRobotRenaDataConfig(repo_id="rena/rena_autolabel_v4_interp"),
     ),
     # RoboArena & PolaRiS configs.
     *roboarena_config.get_roboarena_configs(),

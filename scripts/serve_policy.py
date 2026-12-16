@@ -52,7 +52,7 @@ class Checkpoint:
 class Roster:
     """Serve several rena policies at once, each built from the training config it was trained with, for a client to
     choose by id (see WebsocketPolicyServer). A JSON file:
-    {"default": id, "models": [{"id": "<exp>/<step>", "config": "pi05_rena_cotrain_grounding_mv_picktail_v6", "dir": "<checkpoint dir>"}, ...]}
+    {"default": id, "models": [{"id": "<exp>/<step>", "config": "pi05_rena_tor_cotrain_grounding", "dir": "<checkpoint dir>"}, ...]}
     A model with "boxes": true is also served as "<id>+boxes": its pick and place prompts get the target's box from
     Gemini once per trial (rena_policy.StaticBoxes, gemini_locate), which needs GEMINI_API_KEY set; with "wristboxes":
     true it is also served as "<id>+wristboxes", whose first request of a trial gets the wrist camera's box too, with
@@ -155,7 +155,7 @@ def create_default_policy(env: EnvMode, *, default_prompt: str | None = None) ->
 def anchored(
     policy: _base_policy.BasePolicy, train_config: _config.TrainConfig, *, sim: bool
 ) -> _base_policy.BasePolicy:
-    if not (isinstance(train_config.data, _config.LeRobotRenaDataConfig) and train_config.data.anchor == "command"):
+    if not isinstance(train_config.data, _config.LeRobotRenaDataConfig):
         return policy
     return rena_policy.CommandAnchor(policy, sim=sim)
 
@@ -314,11 +314,12 @@ def box_variants(
                 continue
             if k.tracked and tracker is None:
                 raise ValueError(f"{m['id']} asks for {kind}, but there is no tracker address")
+            if not isinstance(train_config.data, _config.LeRobotRenaDataConfig):
+                raise ValueError(f"{m['id']} asks for {kind}, but {train_config.name} draws no boxes")
             vid = f"{m['id']}+{kind}"
             out[vid] = rena_policy.StaticBoxes(
                 served(vid),
                 locate(k.named),
-                train_config.data.boxes_in,
                 wrist_first=k.wrist_first,
                 wrist_tracker=client() if k.tracked else None,
                 sim=sim,

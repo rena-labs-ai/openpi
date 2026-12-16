@@ -46,7 +46,7 @@ def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one
 
     configs = {
         "pi05_prod": config("pi05_prod", types.SimpleNamespace()),
-        "pi05_ours": config("pi05_ours", training_config.LeRobotRenaDataConfig(anchor="command")),
+        "pi05_ours": config("pi05_ours", training_config.LeRobotRenaDataConfig()),
     }
     built, warmed = {}, []
 
@@ -87,7 +87,7 @@ def test_a_model_set_entry_builds_from_its_own_config_and_a_command_anchored_one
 def _named_boxes(monkeypatch):
     config = types.SimpleNamespace(
         name="pi05_ours",
-        data=training_config.LeRobotRenaDataConfig(anchor="command", boxes_in="image"),
+        data=training_config.LeRobotRenaDataConfig(),
         model=types.SimpleNamespace(fake_obs=lambda: None),
     )
     calls = types.SimpleNamespace(locates=[], got=[], warmed=[])
@@ -173,7 +173,7 @@ def test_a_roster_entry_asking_for_named_boxes_is_served_and_recorded_under_its_
 def test_a_single_command_anchored_checkpoint_gets_its_last_command_by_the_arm_in_sim_and_by_the_clock_on_a_robot(
     monkeypatch, tmp_path, sim, record
 ):
-    config = types.SimpleNamespace(name="pi05_ours", data=training_config.LeRobotRenaDataConfig(anchor="command"))
+    config = types.SimpleNamespace(name="pi05_ours", data=training_config.LeRobotRenaDataConfig())
     sent = []
 
     class _Policy:
@@ -275,3 +275,10 @@ def test_a_checkpoints_norm_stats_load_from_its_one_asset_id_even_a_nested_one(t
     normalize.save(tmp_path / "assets" / asset_id, stats)
     (tmp_path / "params").mkdir()
     assert serve_policy.checkpoint_norm_stats(str(tmp_path))["state"].mean.tolist() == [1.0, 2.0]
+
+
+def test_box_variants_of_a_model_whose_config_draws_no_boxes_are_refused():
+    variants = serve_policy.box_variants("boxes", None, sim=False)
+    config = types.SimpleNamespace(name="pi05_prod", data=types.SimpleNamespace())
+    with pytest.raises(ValueError, match="pi05_prod draws no boxes"):
+        variants({"id": "prod/1", "boxes": True}, lambda vid: None, config)
