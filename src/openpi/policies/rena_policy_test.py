@@ -126,9 +126,11 @@ def test_command_anchor_makes_joint_actions_relative_to_the_last_command_and_bac
     np.testing.assert_allclose(back["actions"], chunk[1:], atol=1e-6)
 
 
-def _boxes(asked, *, gate=None):
+def _boxes(asked, *, gate=None, entered=None):
     def locate(images, command, what):
         asked.append(command)
+        if entered is not None:
+            entered.set()
         if gate is not None:
             assert gate.wait(5)
         return {"image_0": [0.1, 0.1, 0.2, 0.2], "image_1": [0.4, 0.4, 0.6, 0.6], "image_2": None}
@@ -182,10 +184,11 @@ def test_a_robot_that_reconnects_with_the_same_prompt_continues_its_trial_withou
 
 
 def test_a_retry_waits_for_the_gemini_answer_in_flight_instead_of_asking_again():
-    asked, gate, policy = [], threading.Event(), _Recording()
-    boxes = rena_policy.StaticBoxes(policy, _boxes(asked, gate=gate))
+    asked, gate, entered, policy = [], threading.Event(), threading.Event(), _Recording()
+    boxes = rena_policy.StaticBoxes(policy, _boxes(asked, gate=gate, entered=entered))
     first = threading.Thread(target=boxes.for_connection("70.48.185.28").prepare, args=(_pick(),))
     first.start()
+    assert entered.wait(5)
     retry = boxes.for_connection("70.48.185.28")
     second = threading.Thread(target=_ask, args=(retry, _pick()))
     second.start()

@@ -146,20 +146,33 @@ def _dummy_params():
     return config, jax.tree.map(lambda x: np.asarray(x, jnp.bfloat16), params)
 
 
-def test_a_checkpoint_with_every_leaf_loads_without_initializing_the_model(caplog):
+def _real_builds(monkeypatch):
+    builds = []
+    create = pi0_config.Pi0Config.create
+
+    def counted(self, rng):
+        if not isinstance(rng, jax.core.Tracer):
+            builds.append(rng)
+        return create(self, rng)
+
+    monkeypatch.setattr(pi0_config.Pi0Config, "create", counted)
+    return builds
+
+
+def test_a_checkpoint_with_every_leaf_loads_without_initializing_the_model(monkeypatch):
     config, params = _dummy_params()
-    with caplog.at_level("INFO", logger="openpi"):
-        loaded = nnx.state(config.load(params)).to_pure_dict()
-    assert "initializing it for real" not in caplog.text
+    builds = _real_builds(monkeypatch)
+    loaded = nnx.state(config.load(params)).to_pure_dict()
+    assert builds == []
     jax.tree.map(np.testing.assert_array_equal, loaded, params)
 
 
-def test_a_leaf_the_checkpoint_lacks_keeps_its_initial_value(caplog):
+def test_a_leaf_the_checkpoint_lacks_keeps_its_initial_value(monkeypatch):
     config, params = _dummy_params()
     head = params.pop("stage_head_out")
-    with caplog.at_level("INFO", logger="openpi"):
-        loaded = nnx.state(config.load(params)).to_pure_dict()
-    assert "initializing it for real" in caplog.text
+    builds = _real_builds(monkeypatch)
+    loaded = nnx.state(config.load(params)).to_pure_dict()
+    assert len(builds) == 1
     jax.tree.map(
         lambda x, y: np.testing.assert_array_equal(np.asarray(x, jnp.bfloat16), y), loaded["stage_head_out"], head
     )
