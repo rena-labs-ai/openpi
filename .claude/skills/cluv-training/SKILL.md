@@ -47,7 +47,7 @@ cluv status                                    # GPUs free, cluv jobs
 
 - Full fine-tuning needs 4 GPUs of 48 GB or 2 of 80 GB. The script sets `--fsdp-devices` to the GPUs it got.
 - Allocations raced:
-  - Mila: 4× L40S or 2× A100L.
+  - Mila: out of the race since 2026-11-25 (see `pyproject.toml`).
   - Nibi and Fir: 2× H100 under def-kdarvish, rrg-bengioy-ad and def-gberseth.
   - Rorqual: 2× H100 under rrg-bengioy-ad, rrg-gberseth, def-gberseth and def-kdarvish.
 - Speed: about 0.9 s/step on 2× H100 and 2.1 s/step on 4× L40S. A 30k-step run takes about 7.5 h or 17.5 h.
@@ -61,8 +61,8 @@ cluv status                                    # GPUs free, cluv jobs
   one of them crashes on save and can hang while it still holds its GPUs. If the local machine stops mid-race, no
   loser is cancelled, so check the queues the same way.
 - **A run resumes only on the GPU count it saved with.** A checkpoint saved on 2 GPUs fails to restore on 4 with
-  `Sharding passed to pjit does not match`. Mila races 4× L40S against 2× A100L, so a requeue or a second race can
-  put a run that has checkpoints on the wrong allocation.
+  `Sharding passed to pjit does not match`. When Mila raced, it offered 4× L40S or 2× A100L, so a requeue or a second
+  race there could put a run that has checkpoints on the wrong allocation.
 - **Rebuilding a venv.** This happens after a lock change. The `evdev` package will not compile with DRAC's gcc
   unless it gets matching kernel headers. Mila's and Fir's home quotas are full. Run `uv sync` on the login node:
   `C_INCLUDE_PATH=$SCRATCH/evdev_inc` on Nibi and Rorqual, `$SCRATCH/evdev_inc_sys` on Fir, plus

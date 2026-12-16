@@ -107,7 +107,11 @@ def main(
             )
         model = load_model(config, checkpoint)
         decode = nnx_utils.module_jit(model.decode_points, static_argnames=("max_points",))
-        name = "base" if checkpoint == "base" else pathlib.Path(checkpoint).name
+        name = (
+            "base"
+            if checkpoint == "base"
+            else f"{pathlib.Path(checkpoint).parent.name}_{pathlib.Path(checkpoint).name}"
+        )
         (out / name).mkdir(parents=True, exist_ok=True)
         for vl_set in sets:
             root = HF_LEROBOT_HOME / vl_set

@@ -20,6 +20,8 @@ def main(src_repo: str, dst_repo: str) -> None:
     dst.mkdir(parents=True, exist_ok=True)
     for name in ("meta", "videos"):
         link = dst / name
+        if link.is_symlink() and link.resolve() != (src / name).resolve():
+            raise ValueError(f"{link} points at {link.resolve()}, not {src_repo}: use a new destination")
         if not link.is_symlink():
             link.symlink_to(os.path.relpath(src / name, dst))
     files = sorted((src / "data").rglob("episode_*.parquet"))

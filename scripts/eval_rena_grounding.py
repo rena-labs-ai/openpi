@@ -276,7 +276,7 @@ def main(
             picks = np.unique(np.linspace(0, len(samples) - 1, min(drawn, len(samples))).round().astype(int))
             stack([tile(root, samples[i], results[i]) for i in picks]).save(out / name / f"{short}.png")
             print(json.dumps(summary), flush=True)
-        del model, decode  # the jitted decoder holds the weights too
+        del model, decode, losses  # the jitted functions hold the weights too
         jax.clear_caches()
 
 
