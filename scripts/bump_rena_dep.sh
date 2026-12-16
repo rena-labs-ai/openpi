@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
-# Replace third_party/<dep> with the rena repo's copy at <commit>, and pin it in deps/<dep>.pin.json. Rena training
-# imports these (rena_policy.AutolabelPrompt samples its prompts with autolabel_prompts), so a checkpoint's commit fixes
-# the prompt mixture it trained with; serving's Gemini boxes ask autolabel_pointing's question, the one training's boxes
-# were asked.
-#   scripts/bump_rena_dep.sh autolabel-prompts|autolabel-pointing|rena-task-grammar <commit>
+# Replace third_party/<dep> with the rena repo's copy at <commit>, and pin it in deps/<dep>.pin.json. Serving's Gemini
+# boxes ask autolabel_pointing's question, the one training's boxes were asked, and its nameless box prompts are written
+# by rena_task_grammar.
+#   scripts/bump_rena_dep.sh autolabel-pointing|rena-task-grammar <commit>
 set -euo pipefail
-dep=${1:?usage: scripts/bump_rena_dep.sh autolabel-prompts|autolabel-pointing|rena-task-grammar <commit>}
-ref=${2:?usage: scripts/bump_rena_dep.sh autolabel-prompts|autolabel-pointing|rena-task-grammar <commit>}
+dep=${1:?usage: scripts/bump_rena_dep.sh autolabel-pointing|rena-task-grammar <commit>}
+ref=${2:?usage: scripts/bump_rena_dep.sh autolabel-pointing|rena-task-grammar <commit>}
 case $dep in
-    autolabel-prompts) repo=rena-labs-ai/rena-autolabel path=packages/autolabel-prompts ;;
     autolabel-pointing) repo=rena-labs-ai/rena-autolabel path=packages/autolabel-pointing ;;
     rena-task-grammar) repo=rena-labs-ai/rena-task-grammar path= ;;
     *) echo "unknown dependency $dep" >&2; exit 1 ;;
