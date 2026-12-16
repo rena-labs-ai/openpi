@@ -17,9 +17,9 @@ import openpi.transforms as transforms
 
 
 def load_bf16(train_config: _config.TrainConfig, params_dir: pathlib.Path):
-    """The model with its checkpoint's weights in bfloat16, built on the host and then moved to the accelerator whole:
-    Model.load builds every weight in float32 before the checkpoint's take their place, and on the accelerator that
-    build is twice the served model, which stops a server fitting several models on one GPU."""
+    """The model with its checkpoint's weights in bfloat16, moved to the accelerator whole. Model.load initializes a
+    model in float32 when its checkpoint lacks some leaves; on the accelerator that build is twice the served model,
+    which stops a server fitting several models on one GPU, so it runs on the host."""
     params = _model.restore_params(params_dir, restore_type=np.ndarray, dtype=jnp.bfloat16)
     with jax.default_device(jax.devices("cpu")[0]):
         model = train_config.model.load(params)
