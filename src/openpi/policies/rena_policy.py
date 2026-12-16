@@ -777,8 +777,11 @@ class _Trials:
     request timed out while Gemini answered sends it again on a new connection, which continues that trial, waiting
     for the answer in flight, instead of asking Gemini again.
 
-    shortcut: a client is its address, so robots behind one NAT running the same id and prompt within reuse_s share a
-    trial; key it by a task id once rena_vla's client sends one."""
+    Only a trial not yet answered is continued: once answered, a new connection with the same address and prompt is
+    as likely another robot behind the same NAT, whose own frames need locating.
+
+    shortcut: a client is its address, so two robots behind one NAT starting the same id and prompt while the first
+    one's Gemini answer is in flight share a trial; key it by a task id once rena_vla's client sends one."""
 
     def __init__(self, reuse_s: float):
         self._reuse_s = reuse_s
@@ -798,7 +801,9 @@ class _Trials:
             return trial, True
 
     def _live(self, trial: _Trial, now: float) -> bool:
-        return not trial.failed and (not trial.located.is_set() or now - trial.last <= self._reuse_s)
+        if trial.failed or trial.answered:
+            return False
+        return not trial.located.is_set() or now - trial.last <= self._reuse_s
 
 
 # Set on a request StaticBoxes.prepare has seen, so its infer doesn't start the request's trial a second time.

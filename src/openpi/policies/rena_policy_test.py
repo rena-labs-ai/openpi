@@ -961,9 +961,22 @@ def test_a_retry_waits_for_the_gemini_answer_in_flight_instead_of_asking_again()
     assert policy.prompts == ["pick orange fox plush toy"]
 
 
-def test_a_reconnect_after_the_reuse_window_starts_a_new_trial():
+def test_a_robot_behind_the_same_address_starting_the_same_command_mid_trial_gets_its_own_boxes():
     asked = []
-    boxes = rena_policy.StaticBoxes(_Recording(), _named_boxes(asked), "image", named=True, reconnect_s=0.0)
+    boxes = rena_policy.StaticBoxes(_Recording(), _named_boxes(asked), "image", named=True)
+    running = boxes.for_connection("70.48.185.28")
+    running.infer(_pick())
     boxes.for_connection("70.48.185.28").infer(_pick())
+    running.infer(_pick())
+    assert asked == ["pick up the stuffed toys", "pick up the stuffed toys"]
+
+
+def test_a_reconnect_after_the_reuse_window_starts_a_new_trial(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(rena_policy.time, "monotonic", lambda: now[0])
+    asked = []
+    boxes = rena_policy.StaticBoxes(_Recording(), _named_boxes(asked), "image", named=True, reconnect_s=30.0)
+    boxes.for_connection("70.48.185.28").prepare(_pick())
+    now[0] += 31.0
     boxes.for_connection("70.48.185.28").infer(_pick())
     assert asked == ["pick up the stuffed toys", "pick up the stuffed toys"]
