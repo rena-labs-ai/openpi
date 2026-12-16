@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # Replace third_party/<dep> with the rena repo's copy at <commit>, and pin it in deps/<dep>.pin.json. Serving's Gemini
-# boxes ask autolabel_pointing's question, the one training's boxes were asked, and its nameless box prompts are written
-# by rena_task_grammar.
-#   scripts/bump_rena_dep.sh autolabel-pointing|rena-task-grammar <commit>
+# boxes ask autolabel_pointing's question, the one training's boxes were asked.
+#   scripts/bump_rena_dep.sh autolabel-pointing <commit>
 set -euo pipefail
-dep=${1:?usage: scripts/bump_rena_dep.sh autolabel-pointing|rena-task-grammar <commit>}
-ref=${2:?usage: scripts/bump_rena_dep.sh autolabel-pointing|rena-task-grammar <commit>}
+dep=${1:?usage: scripts/bump_rena_dep.sh autolabel-pointing <commit>}
+ref=${2:?usage: scripts/bump_rena_dep.sh autolabel-pointing <commit>}
 case $dep in
     autolabel-pointing) repo=rena-labs-ai/rena-autolabel path=packages/autolabel-pointing ;;
-    rena-task-grammar) repo=rena-labs-ai/rena-task-grammar path= ;;
     *) echo "unknown dependency $dep" >&2; exit 1 ;;
 esac
 cd "$(git rev-parse --show-toplevel)"
