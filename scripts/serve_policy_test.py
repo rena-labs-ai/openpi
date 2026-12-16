@@ -261,6 +261,14 @@ def test_each_gemini_call_keeps_the_frames_it_saw_beside_its_whole_answer(monkey
         assert (frames["image_1"] == value).all()
 
 
+def test_a_target_with_a_slash_is_saved_under_a_safe_file_name(monkeypatch, tmp_path):
+    _fake_gemini(monkeypatch)
+    locate = serve_policy.gemini_locate(tmp_path)
+    images = {cam: np.zeros((4, 4, 3), np.uint8) for cam in ("image_0", "image_1", "image_2")}
+    locate(images, "pick up the red/blue cup", "the red/blue cup")
+    assert [p.suffix for p in sorted(tmp_path.iterdir())] == [".jpg", ".json", ".npz"]
+
+
 @pytest.mark.parametrize("asset_id", ["renav2_guarded_v6", "rena/rena_autolabel_v4_interp"])
 def test_a_checkpoints_norm_stats_load_from_its_one_asset_id_even_a_nested_one(tmp_path, asset_id):
     stats = {"state": normalize.NormStats(mean=np.array([1.0, 2.0]), std=np.array([3.0, 4.0]))}

@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import socket
 import time
 from typing import NamedTuple
@@ -423,8 +424,9 @@ def gemini_locate(boxes_dir: pathlib.Path, *, min_box_area: float = MIN_BOX_AREA
             answer, name_given, usage = ask_frames_named(bgr, command, what)
         else:
             answer, usage = pointing.ask_frames(bgr, command, what, thinking=False)
+        target = re.sub(r"[^\w-]+", "_", what.removeprefix("the "))
         # microseconds: several clients may ask for the same target within a second
-        name = f"{datetime.datetime.now().astimezone().strftime('%Y%m%d_%H%M%S_%f')}_{what.removeprefix('the ').replace(' ', '_')}"
+        name = f"{datetime.datetime.now().astimezone().strftime('%Y%m%d_%H%M%S_%f')}_{target}"
         np.savez_compressed(boxes_dir / f"{name}.npz", **images)
         cv2.imwrite(str(boxes_dir / f"{name}.jpg"), pointing.sheet(images, answer))
         record = {
