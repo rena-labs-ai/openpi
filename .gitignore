@@ -168,4 +168,4 @@ cython_debug/
 #.idea/
 
 # Gemini answers a box-variant server saves (serve_policy --policy.boxes-dir)
-boxes/
+/boxes/

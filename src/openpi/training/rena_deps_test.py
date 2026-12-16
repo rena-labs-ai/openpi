@@ -1,4 +1,4 @@
-"""The vendored Gemini question is the commit deps/ pins, so a checkpoint's commit fixes the boxes it is served."""
+"""The vendored autolabel-pointing, whose PROMPT serving's Gemini boxes ask, is the commit deps/ pins."""
 
 import json
 import pathlib
