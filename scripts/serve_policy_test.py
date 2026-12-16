@@ -1,5 +1,6 @@
 import json
 import os
+import time
 import types
 from typing import ClassVar
 
@@ -95,7 +96,7 @@ def test_a_model_set_entry_asking_for_boxes_is_also_served_with_gemini_boxing_it
 
     def gemini_locate(boxes_dir):
         locates.append(boxes_dir)
-        return lambda images, command, what: {"image_0": [0.1, 0.1, 0.2, 0.2], "image_2": None}
+        return lambda images, command, what: {"image_0": [0.1, 0.1, 0.2, 0.2], "image_1": None, "image_2": None}
 
     class _Policy:
         def __init__(self, ckpt):
@@ -260,6 +261,25 @@ def test_a_long_target_is_saved_under_a_name_the_file_system_takes(monkeypatch, 
     serve_policy.gemini_locate(tmp_path)(_images(), f"pick up {what}", what)
     assert len(list(tmp_path.iterdir())) == 3
     assert max(len(p.name) for p in tmp_path.iterdir()) < 100
+
+
+def test_gemini_answers_older_than_the_kept_days_are_deleted_at_startup(monkeypatch, tmp_path):
+    _fake_gemini(monkeypatch, {})
+    old, new = tmp_path / "old.json", tmp_path / "new.json"
+    old.write_text("{}")
+    new.write_text("{}")
+    expired = time.time() - (serve_policy.BOXES_KEPT_DAYS + 1) * 86400
+    os.utime(old, (expired, expired))
+    serve_policy.gemini_locate(tmp_path)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["new.json"]
+
+
+def test_the_frames_are_kept_even_when_gemini_fails(monkeypatch, tmp_path):
+    _fake_gemini(monkeypatch, {})
+    monkeypatch.setattr(serve_policy, "ask_frames_by_camera", lambda *args: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        serve_policy.gemini_locate(tmp_path)(_images(), "pick up the lego", "the lego")
+    assert [p.suffix for p in tmp_path.iterdir()] == [".npz"]
 
 
 @pytest.mark.parametrize("asset_id", ["renav2_guarded_v6", "rena/rena_autolabel_v4_interp"])

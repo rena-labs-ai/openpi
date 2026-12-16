@@ -156,6 +156,7 @@ def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], st
     roster = json.loads(pathlib.Path(args.policy.roster).read_text())
     policies: dict[str, _base_policy.BasePolicy] = {}
     catalog: dict[str, dict] = {}
+    # built on the first boxes entry, so a roster without one needs no GEMINI_API_KEY
     locate = functools.cache(lambda: gemini_locate(pathlib.Path(args.policy.boxes_dir)))
     warmed_configs: set[str] = set()
     for m in roster["models"]:
@@ -169,15 +170,12 @@ def create_model_set(args: Args) -> tuple[dict[str, _base_policy.BasePolicy], st
         )
         policies[m["id"]] = anchored(policy, train_config)
         catalog[m["id"]] = fields = catalog_fields(m)
-        served = [m["id"]]
         if m.get("boxes"):
             if not isinstance(train_config.data, _config.LeRobotRenaDataConfig):
                 raise ValueError(f"{m['id']} asks for boxes, but {train_config.name} draws no boxes")
-            vid = f"{m['id']}+boxes"
-            policies[vid] = rena_policy.StaticBoxes(anchored(policy, train_config), locate())
-            catalog[vid] = {**fields, "label": fields["label"] + "+boxes"}
-            served.append(vid)
-        if roster["default"] in served or train_config.name not in warmed_configs:
+            policies[f"{m['id']}+boxes"] = rena_policy.StaticBoxes(policies[m["id"]], locate())
+            catalog[f"{m['id']}+boxes"] = {**fields, "label": fields["label"] + "+boxes"}
+        if roster["default"] in (m["id"], f"{m['id']}+boxes") or train_config.name not in warmed_configs:
             warm(policy, m["id"], train_config)
             warmed_configs.add(train_config.name)
     return policies, roster["default"], catalog
@@ -206,9 +204,10 @@ def warm(policy: _policy.Policy, model_id: str, train_config) -> None:
         logging.info("Warmed %s in %.0fs", model_id, time.monotonic() - started)
 
 
-# A Gemini box smaller than this share of its image is a speck, not the target: a replay got an 8 px wrist box on an
-# empty view. A far lego brick is ~0.5%.
+# A Gemini box smaller than this share of its image is a speck, not the target; a far lego brick is ~0.5%.
 MIN_BOX_AREA = 0.002
+# Gemini's saved answers are deleted this long after they were written: each trial keeps about 2 MB.
+BOXES_KEPT_DAYS = 14
 
 
 def box_area(box: list[float]) -> float:
@@ -216,9 +215,8 @@ def box_area(box: list[float]) -> float:
 
 
 def ask_frames_by_camera(frames: dict, command: str, what: str) -> tuple[dict, dict]:
-    """autolabel_pointing.ask_frames without thinking, each camera's answer keyed by that camera's name, not by
-    ask_frames' image number, which Gemini sometimes counted from 0 and so put every box on the camera before its own:
-    its answer per camera as ask_frames gives it, and the token usage."""
+    """autolabel_pointing.ask_frames' question, each camera's answer keyed by that camera's name, not by ask_frames'
+    image number, which Gemini sometimes counted from 0 and so put every box on the camera before its own."""
     keys = {c: pointing.NAMES[c].replace(" ", "_") for c in pointing.CAMS}
     view = {
         "type": "OBJECT",
@@ -253,24 +251,25 @@ def ask_frames_by_camera(frames: dict, command: str, what: str) -> tuple[dict, d
     return answer, gem.last_usage
 
 
-def gemini_locate(boxes_dir: pathlib.Path):
-    """A StaticBoxes locate: rena-autolabel's deploy question to Gemini on all three cameras (ask_frames_by_camera).
-    Each call is kept in boxes_dir under its own name: the RGB frames Gemini saw (.npz), its whole answer before any
-    box is dropped (.json, which names the .npz) and the frames with the boxes drawn (sheet, .jpg). A box smaller than
-    MIN_BOX_AREA counts as no box."""
+def gemini_locate(boxes_dir: pathlib.Path) -> rena_policy.Locate:
+    """A StaticBoxes locate: rena-autolabel's deploy question to Gemini on all three cameras, each call kept in
+    boxes_dir."""
     # autolabel_pointing.Gemini exits the process without a key; a missing one must stop startup, not the first trial.
     if not os.environ.get("GEMINI_API_KEY"):
         raise ValueError("box variants ask Gemini: set GEMINI_API_KEY")
     boxes_dir.mkdir(parents=True, exist_ok=True)
+    expired = time.time() - BOXES_KEPT_DAYS * 86400
+    for old in [p for p in boxes_dir.iterdir() if p.is_file() and p.stat().st_mtime < expired]:
+        old.unlink()
 
     def locate(images: dict, command: str, what: str) -> dict:
         t0 = time.monotonic()
-        bgr = {cam: cv2.cvtColor(im, cv2.COLOR_RGB2BGR) for cam, im in images.items()}
-        answer, usage = ask_frames_by_camera(bgr, command, what)
         target = re.sub(r"[^\w-]+", "_", what.removeprefix("the "))[:60]
         # microseconds: several clients may ask for the same target within a second
         name = f"{datetime.datetime.now().astimezone().strftime('%Y%m%d_%H%M%S_%f')}_{target}"
         np.savez_compressed(boxes_dir / f"{name}.npz", **images)
+        bgr = {cam: cv2.cvtColor(im, cv2.COLOR_RGB2BGR) for cam, im in images.items()}
+        answer, usage = ask_frames_by_camera(bgr, command, what)
         cv2.imwrite(str(boxes_dir / f"{name}.jpg"), pointing.sheet(images, answer))
         record = {
             "command": command,
