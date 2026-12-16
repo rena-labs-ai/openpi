@@ -25,7 +25,15 @@ def test_target_box_is_outlined_in_magenta_on_its_camera_only():
 
 
 def test_client_request_fills_the_three_camera_slots_and_masks_out_the_grounded_one():
-    out = rena_policy.RenaInputs()(rena_policy.make_rena_example())
+    out = rena_policy.RenaInputs()(
+        {
+            "observation.images.image_0": np.zeros((480, 640, 3), np.uint8),
+            "observation.images.image_1": np.zeros((480, 640, 3), np.uint8),
+            "observation.images.image_2": np.zeros((640, 480, 3), np.uint8),
+            "observation.state": np.zeros(7, np.float32),
+            "prompt": "pick toy fruit",
+        }
+    )
     assert {slot: im.shape for slot, im in out["image"].items()} == {
         "base_0_rgb": (480, 640, 3),
         "left_wrist_0_rgb": (480, 640, 3),
@@ -87,7 +95,7 @@ def test_each_client_of_one_model_continues_from_its_own_last_command(monkeypatc
     monkeypatch.setattr(rena_policy.time, "monotonic", lambda: clock[0])
     echo = _Echo()
     anchor = rena_policy.CommandAnchor(echo, fps=1.0)
-    a, b = anchor.for_connection(), anchor.for_connection()
+    a, b = anchor.for_connection("70.48.185.28"), anchor.for_connection("50.21.71.48")
     state_a, state_b = np.zeros(7, np.float32), np.full(7, 0.5, np.float32)
     state_a[1] = state_b[1] = -1.0
     for t, client, state in (
@@ -131,6 +139,9 @@ def _boxes(asked, *, gate=None):
 class _Recording:
     def __init__(self):
         self.prompts, self.boxes = [], []
+
+    def for_connection(self, client):
+        return self
 
     def infer(self, obs):
         self.prompts.append(obs["prompt"])
@@ -199,8 +210,15 @@ def test_a_reconnect_after_the_reuse_window_starts_a_new_trial(monkeypatch):
     now = [100.0]
     monkeypatch.setattr(rena_policy.time, "monotonic", lambda: now[0])
     asked = []
-    boxes = rena_policy.StaticBoxes(_Recording(), _boxes(asked), reconnect_s=30.0)
+    boxes = rena_policy.StaticBoxes(_Recording(), _boxes(asked))
     boxes.for_connection("70.48.185.28").prepare(_pick())
-    now[0] += 31.0
+    now[0] += rena_policy.RECONNECT_S + 1
     _ask(boxes.for_connection("70.48.185.28"), _pick())
     assert asked == ["pick up the stuffed toys", "pick up the stuffed toys"]
+
+
+def test_a_request_that_skipped_prepare_reaches_the_policy_as_sent():
+    asked, policy = [], _Recording()
+    rena_policy.StaticBoxes(policy, _boxes(asked)).for_connection("70.48.185.28").infer(_pick())
+    assert asked == []
+    assert policy.boxes == [None]
