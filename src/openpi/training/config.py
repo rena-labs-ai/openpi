@@ -362,9 +362,9 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
 
 @dataclasses.dataclass(frozen=True)
 class LeRobotRenaDataConfig(DataConfigFactory):
-    """Serving a renav2 policy trained on a dataset rena-autolabel wrote. Its actions are relative to the joint targets
-    commanded the step before (rena_policy.AnchorOnCommand), the gripper absolute, and its target boxes are drawn on the
-    camera images (rena_policy.StaticBoxes)."""
+    """Serving a renav2 policy (rena_policy). Its joint actions are relative to the joint targets commanded the step
+    before (rena_policy.AnchorOnCommand), the gripper absolute; RenaInputs outlines any target boxes on the camera
+    images. repo_id is the asset id the checkpoint keeps its norm stats under."""
 
     @override
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
@@ -996,8 +996,8 @@ _CONFIGS = [
     #
     # Rena configs.
     #
-    # The grounding recipe's model, as served from its checkpoints: pi0.5 with the stage head over
-    # rena_task_grammar.STAGES and the state in the prompt.
+    # Serves tor_v4_cotrain_grounding_mv checkpoints: pi0.5 with a 7-stage head and the state in the prompt. Its
+    # training settings come with Rena training support.
     TrainConfig(
         name="pi05_rena_tor_cotrain_grounding",
         model=pi0_config.Pi0Config(pi05=True, action_horizon=50, num_stage_classes=7, discrete_state_input=True),
