@@ -78,17 +78,6 @@ def test_tokenize_prompt():
     assert np.allclose(tok_mask, data["tokenized_prompt_mask"])
 
 
-def test_ki_targets_mark_the_no_loss_span_out_of_the_loss_mask_only():
-    transform = _transforms.TokenizeTargets(_tokenizer.TargetTokenizer(max_len=8))
-
-    data = transform({"annotation": np.array("Left:⟦ none⟧ Wrist:"), "prompt": "detect mug"})
-
-    assert data["prompt"] == "detect mug"
-    assert "annotation" not in data
-    assert data["target_mask"].tolist() == [True] * 6 + [False] * 2
-    assert data["target_loss_mask"].tolist() == [True, True, False, True, True, True, False, False]
-
-
 def test_tokenize_no_prompt():
     transform = _transforms.TokenizePrompt(_tokenizer.PaligemmaTokenizer())
 

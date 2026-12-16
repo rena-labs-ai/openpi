@@ -1,9 +1,7 @@
 from collections.abc import Iterator, Sequence
-import json
 import logging
 import multiprocessing
 import os
-import pathlib
 import typing
 from typing import Literal, Protocol, SupportsIndex, TypeVar
 
@@ -16,7 +14,6 @@ import torch
 import openpi.models.model as _model
 import openpi.training.config as _config
 from openpi.training.droid_rlds_dataset import DroidRldsDataset
-import openpi.training.vl_data as _vl_data
 import openpi.transforms as _transforms
 
 T_co = TypeVar("T_co", covariant=True)
@@ -130,38 +127,10 @@ class FakeDataset(Dataset):
         return self._num_samples
 
 
-class TaskBalancedDataset(Dataset):
-    """The episodes' frames drawn task by task: each index a task by its weight, then one of its frames evenly, fixed
-    per index and seed as the loader's shuffling expects (FineART's task-balanced sampling, arXiv 2609.36416 A.1)."""
-
-    def __init__(self, dataset: Dataset, frame_episodes: np.ndarray, tasks: dict[str, dict], seed: int):
-        self._dataset, self._seed = dataset, seed
-        if missing := set(frame_episodes.tolist()) - {e for t in tasks.values() for e in t["episodes"]}:
-            raise ValueError(f"{len(missing)} episodes have no task weight, e.g. {sorted(missing)[:5]}")
-        frames = [np.flatnonzero(np.isin(frame_episodes, t["episodes"])) for t in tasks.values()]
-        weights = np.array([t["weight"] for t in tasks.values()])
-        kept = [i for i, f in enumerate(frames) if len(f)]
-        self._frames = [frames[i] for i in kept]
-        self._p = weights[kept] / weights[kept].sum()
-
-    def __len__(self) -> int:
-        return len(self._dataset)
-
-    def __getitem__(self, index: SupportsIndex) -> dict:
-        # apart from vl_data.MixedDataset's (seed, index) stream, whose first draw decides which indices reach here
-        rng = np.random.default_rng((self._seed, 1, index.__index__()))
-        frames = self._frames[rng.choice(len(self._frames), p=self._p)]
-        return self._dataset[int(frames[rng.integers(len(frames))])]
-
-
 def create_torch_dataset(
-    data_config: _config.DataConfig,
-    action_horizon: int,
-    model_config: _model.BaseModelConfig,
-    *,
-    balance_seed: int | None = None,
+    data_config: _config.DataConfig, action_horizon: int, model_config: _model.BaseModelConfig
 ) -> Dataset:
-    """Create a dataset for training; with balance_seed, its frames drawn by data_config.task_weights."""
+    """Create a dataset for training."""
     repo_id = data_config.repo_id
     if repo_id is None:
         raise ValueError("Repo ID is not set. Cannot create dataset.")
@@ -179,22 +148,19 @@ def create_torch_dataset(
     dataset = lerobot_dataset.LeRobotDataset(
         data_config.repo_id,
         delta_timestamps={
-            key: [t / dataset_meta.fps for t in range(-data_config.action_lookback, action_horizon)]
-            for key in data_config.action_sequence_keys
+            key: [t / dataset_meta.fps for t in range(action_horizon)] for key in data_config.action_sequence_keys
         },
         tolerance_s=0.17,
         **local_kwargs,
     )
+
     # Filter to specific episodes using Subset. We avoid LeRobotDataset's episodes
     # param due to a bug in lerobot 0.1.0 (episode_data_index is dense but
     # __getitem__ indexes by original episode_index).
-    frame_episodes = np.asarray(dataset.hf_dataset.with_format("numpy")["episode_index"])
     if data_config.episodes is not None:
-        indices = np.flatnonzero(np.isin(frame_episodes, list(data_config.episodes)))
-        dataset, frame_episodes = torch.utils.data.Subset(dataset, indices.tolist()), frame_episodes[indices]
-    if balance_seed is not None and data_config.task_weights is not None:
-        tasks = json.loads((pathlib.Path(_config.__file__).parent / data_config.task_weights).read_text())
-        dataset = TaskBalancedDataset(dataset, frame_episodes, tasks, balance_seed)
+        episodes_set = set(data_config.episodes)
+        indices = [i for i in range(len(dataset)) if dataset.hf_dataset[i]["episode_index"].item() in episodes_set]
+        dataset = torch.utils.data.Subset(dataset, indices)
 
     if data_config.prompt_from_task:
         dataset = TransformedDataset(dataset, [_transforms.PromptFromLeRobotTask(dataset_meta.tasks)])
@@ -236,23 +202,6 @@ def transform_dataset(dataset: Dataset, data_config: _config.DataConfig, *, skip
         [
             *data_config.repack_transforms.inputs,
             *data_config.data_transforms.inputs,
-            _transforms.Normalize(norm_stats, use_quantiles=data_config.use_quantile_norm),
-            *data_config.model_transforms.inputs,
-        ],
-    )
-
-
-def vl_dataset(name: str, data_config: _config.DataConfig, action_horizon: int, overlay: float = 0.0) -> Dataset:
-    """A vision-language dataset under HF_LEROBOT_HOME, through the robot data's normalisation and model transforms;
-    with overlay, that share of its samples that name and box their object asked as overlays (vl_data.VLDataset)."""
-    from lerobot.common.constants import HF_LEROBOT_HOME
-
-    norm_stats = data_config.norm_stats or {}
-    state_dim = norm_stats["state"].mean.shape[-1] if "state" in norm_stats else 7
-    return TransformedDataset(
-        _vl_data.VLDataset(HF_LEROBOT_HOME / name, overlay),
-        [
-            _vl_data.VLInputs(action_horizon=action_horizon, action_dim=state_dim),
             _transforms.Normalize(norm_stats, use_quantiles=data_config.use_quantile_norm),
             *data_config.model_transforms.inputs,
         ],
@@ -367,16 +316,8 @@ def create_torch_data_loader(
             execute in the main process.
         seed: The seed to use for shuffling the data.
     """
-    dataset = create_torch_dataset(data_config, action_horizon, model_config, balance_seed=seed)
+    dataset = create_torch_dataset(data_config, action_horizon, model_config)
     dataset = transform_dataset(dataset, data_config, skip_norm_stats=skip_norm_stats)
-    if data_config.vl_datasets:
-        dataset = _vl_data.MixedDataset(
-            dataset,
-            [vl_dataset(name, data_config, action_horizon, data_config.vl_overlay) for name in data_config.vl_datasets],
-            data_config.vl_share,
-            seed,
-            list(data_config.vl_weights),
-        )
 
     # Use TorchDataLoader for both frameworks
     # For PyTorch DDP, create DistributedSampler and divide batch size by world size

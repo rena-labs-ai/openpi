@@ -159,11 +159,10 @@ class Unnormalize(DataTransformFn):
         if self.norm_stats is None:
             return data
 
-        # Make sure that all the keys in the norm stats are present in the data, apart from the prompt's state, which
-        # only the inputs carry.
+        # Make sure that all the keys in the norm stats are present in the data.
         return apply_tree(
             data,
-            {k: v for k, v in self.norm_stats.items() if k != "prompt_state"},
+            self.norm_stats,
             self._unnormalize_quantile if self.use_quantiles else self._unnormalize,
             strict=True,
         )
@@ -253,13 +252,9 @@ class TokenizePrompt(DataTransformFn):
     def __call__(self, data: DataDict) -> DataDict:
         if (prompt := data.pop("prompt", None)) is None:
             raise ValueError("Prompt is required")
-        # Set per sample by a training-only transform (rena_policy.AutolabelPrompt): leave the state out of the prompt.
-        drop_state = bool(data.pop("drop_state", False))
-        # A state shown in the prompt apart from the one actions are relative to (rena_policy.AnchorOnCommand).
-        prompt_state = data.pop("prompt_state", None)
 
         if self.discrete_state_input:
-            if (state := data.get("state", None) if prompt_state is None else prompt_state) is None:
+            if (state := data.get("state", None)) is None:
                 raise ValueError("State is required.")
         else:
             state = None
@@ -267,24 +262,8 @@ class TokenizePrompt(DataTransformFn):
         if not isinstance(prompt, str):
             prompt = prompt.item()
 
-        tokens, token_masks = self.tokenizer.tokenize(prompt, state, drop_state=drop_state)
+        tokens, token_masks = self.tokenizer.tokenize(prompt, state)
         return {**data, "tokenized_prompt": tokens, "tokenized_prompt_mask": token_masks}
-
-
-@dataclasses.dataclass(frozen=True)
-class TokenizeTargets(DataTransformFn):
-    """The target tokens from the sample's annotation, where it has one: training samples do, and inference requests
-    never."""
-
-    tokenizer: _tokenizer.TargetTokenizer
-
-    def __call__(self, data: DataDict) -> DataDict:
-        if (annotation := data.pop("annotation", None)) is None:
-            return data
-        if not isinstance(annotation, str):
-            annotation = annotation.item()
-        tokens, mask, loss_mask = self.tokenizer.tokenize(annotation)
-        return {**data, "target_tokens": tokens, "target_mask": mask, "target_loss_mask": loss_mask}
 
 
 @dataclasses.dataclass(frozen=True)

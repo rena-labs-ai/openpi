@@ -52,7 +52,7 @@ class Config:
     lora_configs: dict[str, lora.LoRAConfig] = dataclasses.field(default_factory=dict)
 
 
-Variant = Literal["dummy", "gemma_300m", "gemma_300m_lora", "gemma_2b", "gemma_2b_lora", "gemma_2b_lora32"]
+Variant = Literal["dummy", "gemma_300m", "gemma_300m_lora", "gemma_2b", "gemma_2b_lora"]
 
 
 def get_config(variant: Variant) -> Config:
@@ -95,11 +95,6 @@ def get_config(variant: Variant) -> Config:
             head_dim=256,
             lora_configs={"attn": lora.LoRAConfig(rank=16, alpha=16.0), "ffn": lora.LoRAConfig(rank=16, alpha=16.0)},
         )
-    if variant == "gemma_2b_lora32":
-        # LoRA as "LoRA Without Regret" (Thinking Machines, 2025) parametrizes it: alpha 32 and B at zero, on attention
-        # and MLP. Its LoRA learning rate is about ten times full fine-tuning's.
-        lora_config = lora.LoRAConfig(rank=32, alpha=32.0, b_init_fn=nn.initializers.zeros)
-        return dataclasses.replace(get_config("gemma_2b"), lora_configs={"attn": lora_config, "ffn": lora_config})
     if variant == "gemma_300m_lora":
         # 311M params
         return Config(
@@ -156,7 +151,7 @@ class Embedder(nn.Module):
         return x
 
     def decode(self, x):
-        return jnp.dot(x, self.input_embedding_table.T, preferred_element_type=jnp.float32)
+        return jnp.dot(x, self.input_embedding_table.T)
 
 
 @at.typecheck
@@ -389,11 +384,6 @@ class Module(nn.Module):
     @at.typecheck
     def embed(self, tokens: at.Int[at.Array, "b t"]) -> at.Float[at.Array, "b t d"]:
         return self.embedder.encode(tokens).astype(self.embed_dtype)
-
-    @at.typecheck
-    def deembed(self, x: at.Float[at.Array, "b t d"]) -> at.Float[at.Array, "b t v"]:
-        """Logits over the vocabulary, in float32, through the embedding the output head is tied to."""
-        return self.embedder.decode(x)
 
     @at.typecheck
     def __call__(

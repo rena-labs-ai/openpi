@@ -15,8 +15,6 @@ from openpi.shared import array_typing as at
 
 logger = logging.getLogger("openpi")
 
-LOC0 = 256_000  # PaliGemma's <loc0000>; <loc0001> to <loc1023> follow it
-
 
 def make_attn_mask(input_mask, mask_ar):
     """Adapted from big_vision.
@@ -44,26 +42,6 @@ def make_attn_mask(input_mask, mask_ar):
     attn_mask = cumsum[:, None, :] <= cumsum[:, :, None]
     valid_mask = input_mask[:, None, :] * input_mask[:, :, None]
     return jnp.logical_and(attn_mask, valid_mask)
-
-
-def target_predictors(out, last_prompt, n_prefix):
-    """The outputs [b, t, d] that predict each target token: the prompt's last token for the first target, then each
-    target for the next."""
-    first = out[jnp.arange(out.shape[0]), last_prompt][:, None]
-    return jnp.concatenate([first, out[:, n_prefix:-1]], axis=1)
-
-
-def target_ce(nll, target_mask, keep=None):
-    """Mean cross-entropy of the target tokens target_mask [b, t] marks, over the samples keep [b] keeps (all by
-    default); 0 when none is left."""
-    w = target_mask if keep is None else target_mask & keep[:, None]
-    return jnp.sum(nll * w) / jnp.maximum(jnp.sum(w), 1)
-
-
-def target_masks(prefix_mask, prefix_ar_mask, target_mask):
-    input_mask = jnp.concatenate([prefix_mask, target_mask], axis=1)
-    ar_mask = jnp.concatenate([prefix_ar_mask, jnp.ones(target_mask.shape[1], dtype=jnp.bool_)])
-    return input_mask, make_attn_mask(input_mask, ar_mask)
 
 
 @at.typecheck
@@ -97,16 +75,13 @@ def masked_mean_pool(tokens, mask):
     return summed / count
 
 
-def stage_ce_and_acc(logits, labels, mask=None):
-    """Mean cross-entropy and accuracy of stage logits ``[b, n]`` against int labels ``[b]``, over the samples mask
-    ``[b]`` keeps (all by default)."""
+def stage_ce_and_acc(logits, labels):
+    """Mean cross-entropy and accuracy of stage logits ``[b, n]`` against int labels ``[b]``."""
     labels = labels.astype(jnp.int32)
     onehot = jax.nn.one_hot(labels, logits.shape[-1])
     logp = jax.nn.log_softmax(logits, axis=-1)
-    weight = jnp.ones(labels.shape, jnp.float32) if mask is None else mask.astype(jnp.float32)
-    n = jnp.maximum(jnp.sum(weight), 1)
-    ce = -jnp.sum(jnp.sum(onehot * logp, axis=-1) * weight) / n
-    acc = jnp.sum((jnp.argmax(logits, axis=-1) == labels) * weight) / n
+    ce = -jnp.mean(jnp.sum(onehot * logp, axis=-1))
+    acc = jnp.mean((jnp.argmax(logits, axis=-1) == labels).astype(jnp.float32))
     return ce, acc
 
 
@@ -254,23 +229,20 @@ class Pi0(_model.BaseModel):
         )
         return prefix_out, prefix_mask, n_img_tokens, suffix_out
 
-    def _flow_inputs(self, rng, observation, actions, *, train):
+    @override
+    @at.typecheck
+    def compute_loss(
+        self, rng: at.KeyArrayLike, observation: _model.Observation, actions: _model.Actions, *, train: bool = False
+    ) -> at.Float[at.Array, "*b ah"]:
         preprocess_rng, noise_rng, time_rng = jax.random.split(rng, 3)
         observation = _model.preprocess_observation(preprocess_rng, observation, train=train)
+
         batch_shape = actions.shape[:-2]
         noise = jax.random.normal(noise_rng, actions.shape)
         time = jax.random.beta(time_rng, 1.5, 1, batch_shape) * 0.999 + 0.001
         time_expanded = time[..., None, None]
         x_t = time_expanded * noise + (1 - time_expanded) * actions
         u_t = noise - actions
-        return observation, x_t, u_t, time
-
-    @override
-    @at.typecheck
-    def compute_loss(
-        self, rng: at.KeyArrayLike, observation: _model.Observation, actions: _model.Actions, *, train: bool = False
-    ) -> at.Float[at.Array, "*b ah"]:
-        observation, x_t, u_t, time = self._flow_inputs(rng, observation, actions, train=train)
 
         # one big forward pass of prefix + suffix at once
         _prefix_out, _prefix_mask, _n_img_tokens, suffix_out = self._forward(observation, x_t, time)
@@ -288,100 +260,19 @@ class Pi0(_model.BaseModel):
 
     def compute_loss_and_stage(self, rng, observation, actions, *, train=False):
         """Like compute_loss, but also returns the stage head's raw logits."""
-        observation, x_t, u_t, time = self._flow_inputs(rng, observation, actions, train=train)
+        preprocess_rng, noise_rng, time_rng = jax.random.split(rng, 3)
+        observation = _model.preprocess_observation(preprocess_rng, observation, train=train)
+        batch_shape = actions.shape[:-2]
+        noise = jax.random.normal(noise_rng, actions.shape)
+        time = jax.random.beta(time_rng, 1.5, 1, batch_shape) * 0.999 + 0.001
+        time_expanded = time[..., None, None]
+        x_t = time_expanded * noise + (1 - time_expanded) * actions
+        u_t = noise - actions
         prefix_out, prefix_mask, n_img_tokens, suffix_out = self._forward(observation, x_t, time)
         v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
         flow_loss = jnp.mean(jnp.square(v_t - u_t), axis=-1)
         stage_logits = self._stage_logits_from_prefix(prefix_out, prefix_mask, n_img_tokens)
         return flow_loss, stage_logits
-
-    def _greedy(self, observation: _model.Observation, n: int, *, locs_only: bool) -> tuple[at.Array, at.Array]:
-        """n tokens after the prompt, one backbone pass per token over [images | prompt | the tokens so far], each the
-        likeliest token (the likeliest <loc> with locs_only): their ids [b, n], and whether the likeliest token over the
-        whole vocabulary was a <loc> [b, n]."""
-        observation = _model.preprocess_observation(None, observation, train=False)
-        prefix_tokens, prefix_mask, prefix_ar_mask, n_img_tokens = self.embed_prefix(observation)
-        b, n_prefix = prefix_tokens.shape[:2]
-        last_prompt = n_img_tokens + jnp.sum(observation.tokenized_prompt_mask, axis=1) - 1
-        tokens = jnp.full((b, n), LOC0, jnp.int32)
-        is_loc = jnp.zeros((b, n), jnp.bool_)
-        for i in range(n):
-            input_mask, attn_mask = target_masks(
-                prefix_mask, prefix_ar_mask, jnp.broadcast_to(jnp.arange(n) < i, (b, n))
-            )
-            targets = self.PaliGemma.llm(tokens, method="embed")
-            (out, _), _ = self.PaliGemma.llm(
-                [jnp.concatenate([prefix_tokens, targets], axis=1), None],
-                mask=attn_mask,
-                positions=jnp.cumsum(input_mask, axis=1) - 1,
-            )
-            logits = self.PaliGemma.llm(target_predictors(out, last_prompt, n_prefix)[:, i : i + 1], method="deembed")
-            best = jnp.argmax(logits[:, 0], axis=-1)
-            loc = LOC0 + jnp.argmax(logits[:, 0, LOC0 : LOC0 + 1024], axis=-1)
-            tokens = tokens.at[:, i].set(loc if locs_only else best)
-            is_loc = is_loc.at[:, i].set((best >= LOC0) & (best < LOC0 + 1024))
-        return tokens, is_loc
-
-    def decode_text(self, observation: _model.Observation, max_tokens: int = 32) -> at.Int[at.Array, "b n"]:
-        """The backbone's greedy answer after the prompt, max_tokens token ids [b, n] to detokenize up to its end."""
-        return self._greedy(observation, max_tokens, locs_only=False)[0]
-
-    def decode_locs(self, observation: _model.Observation, n: int = 4) -> at.Int[at.Array, "b n"]:
-        """The backbone's greedy pick of n <loc> tokens after the prompt, as bins 0-1023 (y0 x0 y1 x1 for a box)."""
-        return self._greedy(observation, n, locs_only=True)[0] - LOC0
-
-    def decode_points(
-        self, observation: _model.Observation, max_points: int = 8
-    ) -> tuple[at.Int[at.Array, "b p 2"], at.Bool[at.Array, "b p"]]:
-        """Up to max_points (y, x) points after the prompt, as RoboPoint's answers are written, decoded greedily until
-        the backbone first prefers a token that is not a <loc>: their bins [b, p, 2] and which were written [b, p]."""
-        tokens, is_loc = self._greedy(observation, 2 * max_points, locs_only=True)
-        bins = tokens - LOC0
-        written = jnp.cumprod(is_loc, axis=1).astype(jnp.bool_)
-        return bins.reshape(-1, max_points, 2), written.reshape(-1, max_points, 2).all(-1)
-
-    def compute_target_loss(self, rng, observation, actions, *, train=False):
-        """The flow loss beside the backbone's cross-entropy on the target tokens, from one backbone pass over
-        [images | prompt | targets] and one action expert pass over the images' and prompt's keys and values.
-
-        Returns the flow loss [b, ah], each target token's cross-entropy [b, t] (target_ce averages it), each target
-        token's log-partition [b, t] (the z-loss's), and the stage head's logits."""
-        observation, x_t, u_t, time = self._flow_inputs(rng, observation, actions, train=train)
-        prefix_tokens, prefix_mask, prefix_ar_mask, n_img_tokens = self.embed_prefix(observation)
-        suffix_tokens, suffix_mask, suffix_ar_mask, adarms_cond = self.embed_suffix(observation, x_t, time)
-        input_mask, attn_mask = target_masks(prefix_mask, prefix_ar_mask, observation.target_mask)
-        targets = self.PaliGemma.llm(observation.target_tokens, method="embed")
-        (out, _), kv_cache = self.PaliGemma.llm(
-            [jnp.concatenate([prefix_tokens, targets], axis=1), None],
-            mask=attn_mask,
-            positions=jnp.cumsum(input_mask, axis=1) - 1,
-        )
-
-        n_prefix = prefix_tokens.shape[1]
-        last_prompt = n_img_tokens + jnp.sum(observation.tokenized_prompt_mask, axis=1) - 1
-        logits = self.PaliGemma.llm(target_predictors(out, last_prompt, n_prefix), method="deembed")
-        picked = jnp.take_along_axis(logits, observation.target_tokens[..., None], axis=-1)[..., 0]
-        log_z = jax.nn.logsumexp(logits, axis=-1)
-        nll = log_z - picked
-
-        prefix_kv = jax.tree.map(lambda x: x[:, :, :n_prefix], kv_cache)
-        expert_mask = jnp.concatenate(
-            [
-                einops.repeat(prefix_mask, "b p -> b s p", s=suffix_tokens.shape[1]),
-                make_attn_mask(suffix_mask, suffix_ar_mask),
-            ],
-            axis=-1,
-        )
-        (_, suffix_out), _ = self.PaliGemma.llm(
-            [None, suffix_tokens],
-            mask=expert_mask,
-            positions=jnp.sum(prefix_mask, axis=-1)[:, None] + jnp.cumsum(suffix_mask, axis=-1) - 1,
-            kv_cache=prefix_kv,
-            adarms_cond=[None, adarms_cond],
-        )
-        v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
-        flow = jnp.mean(jnp.square(v_t - u_t), axis=-1)
-        return flow, nll, log_z, self._stage_logits_from_prefix(out[:, :n_prefix], prefix_mask, n_img_tokens)
 
     def _sample_actions_impl(
         self,

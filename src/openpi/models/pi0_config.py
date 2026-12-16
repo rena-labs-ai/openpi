@@ -33,15 +33,8 @@ class Pi0Config(_model.BaseModelConfig):
     discrete_state_input: bool = None  # type: ignore
     # rena sets this from rena_task_grammar.STAGES; 3 is every checkpoint trained before that table.
     num_stage_classes: int = 3
-    # Language targets (pi05 only): the backbone also trains on cross-entropy over target tokens after the prompt, an
-    # annotation, while the flow loss trains it too (Pi0.compute_target_loss).
-    language_targets: bool = False
-    # Length the target tokens are padded to (tokenizer.TargetTokenizer).
-    max_target_len: int = 128
 
     def __post_init__(self):
-        if self.language_targets and not self.pi05:
-            raise ValueError("language_targets needs pi05")
         if self.max_token_len is None:
             object.__setattr__(self, "max_token_len", 200 if self.pi05 else 48)
         if self.discrete_state_input is None:

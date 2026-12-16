@@ -1,5 +1,4 @@
 import json
-import os
 import pathlib
 
 import numpy as np
@@ -136,9 +135,7 @@ def save(directory: pathlib.Path | str, norm_stats: dict[str, NormStats]) -> Non
     """Save the normalization stats to a directory."""
     path = pathlib.Path(directory) / "norm_stats.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    tmp.write_text(serialize_json(norm_stats))
-    tmp.replace(path)
+    path.write_text(serialize_json(norm_stats))
 
 
 def load(directory: pathlib.Path | str) -> dict[str, NormStats]:
