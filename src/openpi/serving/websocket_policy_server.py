@@ -238,29 +238,32 @@ class WebsocketPolicyServer:
                 obs = _decode_jpeg_images(obs)
                 t2b = time.monotonic()
 
-                # A trial's first request waits seconds for Gemini here; off the inference thread, no other does.
-                if hasattr(policy, "prepare"):
-                    obs = await asyncio.to_thread(policy.prepare, obs)
-                t2c = time.monotonic()
-
                 # QC probes don't count as robot activity for /healthz.
-                if obs.pop("_qc_probe", False):
-                    priority = _PROBE
-                    job = functools.partial(self._run_probe, policy.infer, obs)
-                else:
-                    priority = _ROBOT
-                    job = functools.partial(self._run_robot, policy.infer, obs)
-                self._in_flight += 1
+                probe = obs.pop("_qc_probe", False)
                 try:
-                    action = await asyncio.wrap_future(
-                        self._inference.submit(priority, functools.partial(_unless_closed, websocket, job))
-                    )
+                    if probe and (hold_left := self.probe_hold_left()) > 0:
+                        raise _ProbeRefusedError(hold_left)
+                    # A trial's first request waits seconds for Gemini here; off the inference thread, no other does.
+                    if hasattr(policy, "prepare"):
+                        obs = await asyncio.to_thread(policy.prepare, obs)
+                    t2c = time.monotonic()
+                    if probe:
+                        priority = _PROBE
+                        job = functools.partial(self._run_probe, policy.infer, obs)
+                    else:
+                        priority = _ROBOT
+                        job = functools.partial(self._run_robot, policy.infer, obs)
+                    self._in_flight += 1
+                    try:
+                        action = await asyncio.wrap_future(
+                            self._inference.submit(priority, functools.partial(_unless_closed, websocket, job))
+                        )
+                    finally:
+                        self._in_flight -= 1
                 except _ProbeRefusedError as refused:
                     logger.info(f"QC probe refused: {refused.retry_after:.0f}s of robot hold left")
                     await websocket.send(packer.pack({"_qc_refused": True, "retry_after": refused.retry_after}))
                     continue
-                finally:
-                    self._in_flight -= 1
                 t3 = time.monotonic()
 
                 policy_timing = action.pop("policy_timing", {})

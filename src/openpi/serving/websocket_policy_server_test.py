@@ -356,6 +356,27 @@ class _SlowPrepare:
         return {"actions": [0.0]}
 
 
+def test_a_probe_refused_by_the_hold_never_asks_for_boxes():
+    prepared = []
+
+    class _Boxes(_CountingPolicy):
+        metadata: ClassVar[dict] = {}
+
+        def prepare(self, obs):
+            prepared.append(obs)
+            return obs
+
+    policy = _Boxes()
+    server = WebsocketPolicyServer(policy=policy, port=0)
+    server._last_infer_at = time.time()  # noqa: SLF001
+
+    (reply,) = _replies(server, [{"prompt": "pick lego", "_qc_probe": True}])
+
+    assert reply["_qc_refused"] is True
+    assert prepared == []
+    assert policy.calls == 0
+
+
 def test_a_request_waiting_in_prepare_holds_up_no_other_connection():
     policy = _SlowPrepare()
     server = WebsocketPolicyServer(policy=policy, port=0)
