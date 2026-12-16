@@ -4,12 +4,11 @@
 # serve_policy.py roster, port 8081) and vla-dev-track (rena-autolabel's track_server, port 8090).
 #
 #   scripts/vla_dev.sh code                 # serve this checkout's HEAD, then restart
-#   scripts/vla_dev.sh ckpt SRC EXP/STEP    # copy checkpoint dir SRC (a local path, or mila:PATH) to ckpts/EXP/STEP
+#   scripts/vla_dev.sh ckpt SRC EXP/STEP    # copy local checkpoint dir SRC to ckpts/EXP/STEP
 #   scripts/vla_dev.sh roster FILE          # serve this roster (dirs under /opt/vla-dev/ckpts), then restart
 #   scripts/vla_dev.sh status               # services, served commit and ids, latest log lines
 set -euo pipefail
 H=${VLA_DEV_HOST:-vla-dev}
-IP=184.195.35.154
 
 restart() {
     ssh "$H" 'since=$(date "+%F %T"); sudo systemctl restart vla-dev-serve
@@ -31,12 +30,7 @@ code)
 ckpt)
     src=${2:?SRC}; dst=/opt/vla-dev/ckpts/${3:?EXP/STEP}
     ssh "$H" "mkdir -p $dst"
-    if [[ $src == mila:* ]]; then
-        # Mila reaches the instance with its own upload key; no local key goes there.
-        ssh mila "rsync -a --partial -e 'ssh -i \$SCRATCH/.ssh-vla-dev-upload' ${src#mila:}/ ubuntu@$IP:$dst/"
-    else
-        rsync -a --partial "$src/" "$H:$dst/"
-    fi
+    rsync -a --partial "$src/" "$H:$dst/"
     ssh "$H" "du -sh $dst" ;;
 roster)
     python3 -m json.tool "${2:?FILE}" >/dev/null
