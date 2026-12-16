@@ -778,9 +778,6 @@ class _Trials:
     request timed out while Gemini answered sends it again on a new connection, which continues that trial, waiting
     for the answer in flight, instead of asking Gemini again.
 
-    Only a trial not yet answered is continued: once answered, a new connection with the same address and prompt is
-    as likely another robot behind the same NAT, whose own frames need locating.
-
     shortcut: a client is its address, so two robots behind one NAT starting the same id and prompt while the first
     one's Gemini answer is in flight share a trial; key it by a task id once rena_vla's client sends one."""
 
@@ -793,7 +790,7 @@ class _Trials:
         """(the trial, whether it is new and so needs locating)."""
         now = time.monotonic()
         with self._lock:
-            self._by_key = {k: t for k, t in self._by_key.items() if self._live(t, now)}
+            self._by_key = {k: t for k, t in self._by_key.items() if self._joinable(t, now)}
             if reuse and (trial := self._by_key.get((client, prompt))) is not None:
                 return trial, False
             trial = _Trial(prompt)
@@ -801,7 +798,7 @@ class _Trials:
                 self._by_key[client, prompt] = trial
             return trial, True
 
-    def _live(self, trial: _Trial, now: float) -> bool:
+    def _joinable(self, trial: _Trial, now: float) -> bool:
         if trial.failed or trial.answered:
             return False
         return not trial.located.is_set() or now - trial.last <= self._reuse_s

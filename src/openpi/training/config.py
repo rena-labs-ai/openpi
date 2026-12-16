@@ -957,6 +957,7 @@ def _rena_grounding(
     )
 
 
+# Use `get_config` if you need to get a config by name in your code.
 _CONFIGS = [
     #
     # Inference Aloha configs.
@@ -1164,7 +1165,6 @@ _CONFIGS = [
     #
     # Rena configs.
     #
-    # The grounding recipe (_rena_grounding), with the backbone's language model trained in full and through LoRA
     _rena_grounding("pi05_rena_tor_cotrain_grounding"),
     _rena_grounding("pi05_rena_tor_cotrain_grounding_lora", lora=True),
     # pi05_rena_tor_cotrain_grounding with the pick prompt as production's pick episodes train it and the Toronto
