@@ -3,7 +3,7 @@ vl/roborefit_testb, objects): the points each greedily writes (Pi0.decode_points
 the share that land inside the answer's mask. Writes OUT/<checkpoint>/<set>.json with each sample's points and score,
 and <set>.png with the first frames drawn: the mask in green, the points in red.
 
-    uv run scripts/eval_rena_points.py --config-name pi05_rena_tor_cotrain --out points \\
+    uv run scripts/eval_rena_points.py --config-name pi05_rena_cotrain_grounding_mv_picktail_v6 --out points \\
         --checkpoints CKPT_DIR/5000 CKPT_DIR/10000 [--checkpoints base]
 
 "base" is the config's starting weights (pi05_base with PaliGemma's <loc> rows put back).

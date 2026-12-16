@@ -1,8 +1,8 @@
 """Score a rena checkpoint on rena_split's holdout (training.holdout): the absolute joint targets it predicts against
 the commanded ones, per step of the chunk, with the checkpoint's norm stats and the same flow noise for every model.
 
-    uv run scripts/eval_rena_holdout.py --config-name pi05_rena_ho_nobox \
-        --checkpoint checkpoints/pi05_rena_ho_nobox/v1/29999 --out v1.json
+    uv run scripts/eval_rena_holdout.py --config-name pi05_rena_cotrain_grounding_mv_picktail_v6 \
+        --checkpoint checkpoints/pi05_rena_cotrain_grounding_mv_picktail_v6/v1/29999 --out v1.json
 """
 
 import json

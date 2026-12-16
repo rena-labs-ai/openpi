@@ -52,7 +52,7 @@ class Checkpoint:
 class Roster:
     """Serve several rena policies at once, each built from the training config it was trained with, for a client to
     choose by id (see WebsocketPolicyServer). A JSON file:
-    {"default": id, "models": [{"id": "<exp>/<step>", "config": "pi05_rena_full", "dir": "<checkpoint dir>"}, ...]}
+    {"default": id, "models": [{"id": "<exp>/<step>", "config": "pi05_rena_cotrain_grounding_mv_picktail_v6", "dir": "<checkpoint dir>"}, ...]}
     A model with "boxes": true is also served as "<id>+boxes": its pick and place prompts get the target's box from
     Gemini once per trial (rena_policy.StaticBoxes, gemini_locate), which needs GEMINI_API_KEY set; with "wristboxes":
     true it is also served as "<id>+wristboxes", whose first request of a trial gets the wrist camera's box too, with

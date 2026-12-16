@@ -5,7 +5,7 @@ annotation's subtask names an object, that object is detected too, on each camer
 the annotation's boxes follow the prompt's target or its own subtask's. With --names (a JSON {block: {"name": ...}}),
 each block's prompt and detect query name its target by that name instead.
 
-    uv run scripts/eval_rena_trial_probe.py --config-name pi05_rena_tor_cotrain --checkpoint CKPT --trials DIR --out OUT
+    uv run scripts/eval_rena_trial_probe.py --config-name pi05_rena_cotrain_grounding_mv_picktail_v6 --checkpoint CKPT --trials DIR --out OUT
 
 DIR holds trials.jsonl (one trial per line: its record, prompt target, outcome, policy and label {camera: [x0, y0, x1,
 y1] fractions}) and the records/ it names: the eval server's recorded requests, whose inputs/* are the request as sent.

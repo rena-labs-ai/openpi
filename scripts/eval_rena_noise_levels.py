@@ -8,7 +8,7 @@ so checkpoints rank the same at each t in every unit. Each frame keeps one noise
 checkpoint, so two checkpoints' errors differ by their weights alone. Errors are over the 7 real action dims;
 "all32" also counts the zero-padded ones, as training's flow loss does.
 
-    uv run scripts/eval_rena_noise_levels.py --config-name pi05_rena_ho_nobox \
+    uv run scripts/eval_rena_noise_levels.py --config-name pi05_rena_cotrain_grounding_mv_picktail_v6 \
         --checkpoints ckpts/v3/5000 ckpts/v3/29999 --out-dir noise_levels/v3
 """
 

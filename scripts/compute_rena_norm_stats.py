@@ -4,7 +4,7 @@ config's anchor, the gripper absolute), over the config's split. The actions get
 chunk, or one per step (action_norm "per_timestep"). Quantiles are exact. The stats are kept in openpi's cache, keyed by
 everything they are computed from, so a config or commit that changes none of it copies them instead.
 
-    uv run scripts/compute_rena_norm_stats.py --config-name pi05_rena_ho_nobox
+    uv run scripts/compute_rena_norm_stats.py --config-name pi05_rena_cotrain_grounding_mv_picktail_v6
 """
 
 import hashlib
