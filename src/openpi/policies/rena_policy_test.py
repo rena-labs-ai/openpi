@@ -523,6 +523,14 @@ def test_a_task_prompt_reading_as_a_pick_holds_no_place_frame(tmp_path):
         np.testing.assert_array_equal(out["actions"], actions)
 
 
+def test_a_frame_before_the_first_skill_is_not_picking():
+    pytest.importorskip("autolabel_prompts")
+    rec = _labels()
+    rec["skills"][0]["start"] = 5
+    assert not rena_policy._picking(rec, 0, "pick plush toy")  # noqa: SLF001
+    assert rena_policy._picking(rec, 5, "pick plush toy")  # noqa: SLF001
+
+
 def test_without_a_pick_tail_the_prompts_and_actions_are_as_before(tmp_path):
     pytest.importorskip("autolabel_prompts")
     labels = _held_labels(tmp_path)

@@ -474,7 +474,8 @@ def _picking(rec: dict, frame: int, text: str) -> bool:
     from rena_task_grammar import parse
 
     parts = parse(text)
-    return skill_at(rec, frame)["name"] == "pick" and parts is not None and parts.form == FORM_PICK
+    skill = skill_at(rec, frame)
+    return skill is not None and skill["name"] == "pick" and parts is not None and parts.form == FORM_PICK
 
 
 # Frames either side of an inventory moment (0.5 fps) whose boxes still stand for where its object is.

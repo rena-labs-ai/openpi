@@ -77,7 +77,8 @@ def summary(got: np.ndarray, want: np.ndarray) -> dict:
     err = np.abs(got - want)
     t_want, t_got = gripper_switch(want[..., 6]), gripper_switch(got[..., 6])
     events = t_want >= 0
-    caught = events & (t_got >= 0) & (np.abs(t_got - t_want) <= GRIPPER_TOLERANCE)
+    same_way = (got[:, 0, 6] > 0.5) == (want[:, 0, 6] > 0.5)
+    caught = events & (t_got >= 0) & (np.abs(t_got - t_want) <= GRIPPER_TOLERANCE) & same_way
     return {
         "n": len(err),
         "joint_mae": float(err[..., :6].mean()),
@@ -190,7 +191,9 @@ def load(
         )
 
     prompter = dataclasses.replace(
-        next(t for t in data_config.repack_transforms.inputs if isinstance(t, rena_policy.AutolabelPrompt)), seed=seed
+        next(t for t in data_config.repack_transforms.inputs if isinstance(t, rena_policy.AutolabelPrompt)),
+        seed=seed,
+        prompt_mix=None,
     )
     lines = pathlib.Path(prompter.labels_path).read_text().splitlines()
     records = {(rec := json.loads(line))["episode_index"]: rec for line in lines}

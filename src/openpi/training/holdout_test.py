@@ -20,6 +20,12 @@ def test_a_gripper_switch_counts_as_caught_within_five_steps_of_the_commanded_on
     assert s["gripper_false_switch"] == 0.5
 
 
+def test_a_gripper_switch_the_opposite_way_is_not_caught():
+    want = np.stack([chunk(10)])
+    got = 1.0 - np.stack([chunk(10)])
+    assert holdout.summary(got, want)["gripper_event_recall"] == 0.0
+
+
 def test_joint_errors_cover_the_whole_chunk():
     want = np.stack([chunk(None)])
     got = np.stack([chunk(None, joints=0.1)])
