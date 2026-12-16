@@ -362,10 +362,6 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
 
 @dataclasses.dataclass(frozen=True)
 class LeRobotRenaDataConfig(DataConfigFactory):
-    """Serving a renav2 policy (rena_policy). Its joint actions are relative to the joint targets commanded the step
-    before (rena_policy.AnchorOnCommand), the gripper absolute; RenaInputs outlines any target boxes on the camera
-    images. repo_id is the asset id the checkpoint keeps its norm stats under."""
-
     @override
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
         delta_action_mask = _transforms.make_bool_mask(6, -1)
@@ -996,12 +992,10 @@ _CONFIGS = [
     #
     # Rena configs.
     #
-    # Serves tor_v4_cotrain_grounding_mv checkpoints: pi0.5 with a 7-stage head and the state in the prompt. Its
-    # training settings come with Rena training support.
     TrainConfig(
         name="pi05_rena_tor_cotrain_grounding",
         model=pi0_config.Pi0Config(pi05=True, action_horizon=50, num_stage_classes=7, discrete_state_input=True),
-        data=LeRobotRenaDataConfig(repo_id="rena/rena_autolabel_v4_interp"),
+        data=LeRobotRenaDataConfig(assets=AssetsConfig(asset_id="rena/rena_autolabel_v4_interp")),
     ),
     # RoboArena & PolaRiS configs.
     *roboarena_config.get_roboarena_configs(),

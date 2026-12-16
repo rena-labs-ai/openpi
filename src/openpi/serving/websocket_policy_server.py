@@ -243,7 +243,6 @@ class WebsocketPolicyServer:
                 try:
                     if probe and (hold_left := self.probe_hold_left()) > 0:
                         raise _ProbeRefusedError(hold_left)
-                    # A trial's first request waits seconds for Gemini here; off the inference thread, no other does.
                     if hasattr(policy, "prepare"):
                         obs = await asyncio.to_thread(policy.prepare, obs)
                     t2c = time.monotonic()

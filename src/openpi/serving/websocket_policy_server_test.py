@@ -290,7 +290,7 @@ def test_inferences_never_overlap():
 
 
 def test_a_probe_queued_behind_a_robot_inference_is_refused():
-    """The hold is checked when a probe reaches the worker, not when it arrived."""
+    """The hold is checked again when a probe reaches the worker, as a robot inference may start while it waits."""
     server = WebsocketPolicyServer(policy=_CountingPolicy(), port=0)
     robot_policy, probe_policy = _BlockingPolicy(), _CountingPolicy()
 
