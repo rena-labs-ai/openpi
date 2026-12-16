@@ -693,6 +693,30 @@ def test_in_sim_boxes_are_found_once_per_trial_however_slow_the_simulator():
     assert sent == [["image_0", "image_1"], ["image_0"], ["image_0", "image_1"], ["image_0", "image_1"]]
 
 
+def test_in_sim_stage_readings_while_a_chunk_plays_do_not_start_a_new_trial():
+    asked = []
+
+    def locate(images, command, what):
+        asked.append(command)
+        return {"image_0": [0.1, 0.1, 0.2, 0.2]}
+
+    class _Policy:
+        def infer(self, obs):
+            # a stage reading's chunk is planned afresh, so it can end far from the chunk the arm is playing
+            end = np.asarray(obs["observation.state"], np.float32) + (1.0 if obs.get("stage_only") else 0.2)
+            end[1] = -1.0
+            return {"actions": np.stack([end, end])}
+
+    boxes = rena_policy.StaticBoxes(_Policy(), locate, "image", new_trial_after_s=0.0, sim=True)
+    images = {f"observation.images.{cam}": np.zeros((4, 4, 3), np.uint8) for cam in rena_policy.CAMERAS.values()}
+    state = np.zeros(7, np.float32)
+    state[1] = -1.0
+    boxes.infer({**images, "observation.state": state, "prompt": "pick lego"})
+    boxes.infer({**images, "observation.state": state + 0.05, "prompt": "pick lego", "stage_only": True})
+    boxes.infer({**images, "observation.state": state + 0.1, "prompt": "pick lego"})
+    assert asked == ["pick up the lego"]
+
+
 def test_in_sim_each_client_of_one_model_continues_from_its_own_last_command():
     echo = _Echo()
     anchor = rena_policy.CommandAnchor(echo, sim=True)

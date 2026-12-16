@@ -820,7 +820,8 @@ class StaticBoxes(_base_policy.BasePolicy):
     simulator's requests come at its own pace); other prompts pass through. With nameless, the policy gets the prompt
     without the target's name (nameless_prompt), as a third of training's box prompts were; the locate still gets it.
     With named, the locate also names what it boxed, answering the boxes and the name or None, and the trial's prompt
-    calls the target by that name (renamed_prompt), as the sim's name_box prompts did.
+    calls the target by that name (renamed_prompt), as the sim's name_box prompts did. A stage_only request, a stage
+    reading taken while a chunk plays, leaves the last command as it was: the arm goes on following the chunk.
 
     A connection's first request off sim may be a request sent again after the client gave up waiting for Gemini: it
     continues its client's trial with that prompt from the last `reconnect_s` (_Trials), waiting for the answer in
@@ -955,5 +956,6 @@ class StaticBoxes(_base_policy.BasePolicy):
         finally:
             self._last = time.monotonic()
         trial.answered, trial.last = True, self._last
-        self._last_command = held_last_step(out["actions"])
+        if not obs.get("stage_only"):
+            self._last_command = held_last_step(out["actions"])
         return out
