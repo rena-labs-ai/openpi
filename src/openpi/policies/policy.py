@@ -22,6 +22,12 @@ from openpi.shared import nnx_utils
 
 BasePolicy: TypeAlias = _base_policy.BasePolicy
 
+# A request that continues the chunk its client is playing (real-time chunking, Pi0.sample_actions_realtime_and_stage):
+# the rest of that chunk from the step after the observation, as the actions a reply carries, and the steps the client
+# expects to pass before this reply lands.
+RTC_PREVIOUS = "rtc_previous"
+RTC_DELAY = "rtc_delay"
+
 
 class Policy(BasePolicy):
     def __init__(
@@ -70,6 +76,8 @@ class Policy(BasePolicy):
             else:
                 self._sample_actions = nnx_utils.module_jit(model.sample_actions)
                 self._returns_stage = False
+            if hasattr(model, "sample_actions_realtime_and_stage"):
+                self._sample_realtime = nnx_utils.module_jit(model.sample_actions_realtime_and_stage)
             self._rng = rng or jax.random.key(0)
 
     def warm(self, observation: _model.Observation) -> None:
@@ -82,6 +90,13 @@ class Policy(BasePolicy):
             return
         self._rng, sample_rng = jax.random.split(self._rng)
         jax.block_until_ready(self._sample_actions(sample_rng, observation, **self._sample_kwargs))
+        if hasattr(self, "_sample_realtime"):
+            previous = jnp.zeros((observation.state.shape[0], self._model.action_horizon, self._model.action_dim))
+            jax.block_until_ready(
+                self._sample_realtime(
+                    sample_rng, observation, previous, jnp.int32(1), jnp.int32(1), **self._sample_kwargs
+                )
+            )
 
     @override
     def infer(self, obs: dict, *, noise: np.ndarray | None = None) -> dict:  # type: ignore[misc]
@@ -89,7 +104,18 @@ class Policy(BasePolicy):
 
         # Make a copy since transformations may modify the inputs in place.
         inputs = jax.tree.map(lambda x: x, obs)
+        playing, delay = inputs.pop(RTC_PREVIOUS, None), inputs.pop(RTC_DELAY, None)
+        if playing is not None and (delay is None or not hasattr(self, "_sample_realtime")):
+            raise ValueError(f"a request continuing a chunk needs {RTC_DELAY} and a model that samples one")
+        if playing is not None:
+            rest = np.asarray(playing, dtype=np.float32)[: self._model.action_horizon]
+            held = np.repeat(rest[-1:], self._model.action_horizon - len(rest), axis=0)
+            inputs["actions"] = np.concatenate([rest, held])
         inputs = self._input_transform(inputs)
+        if playing is not None:
+            previous = inputs.pop("actions")
+            inputs.pop("action_loss_mask", None)
+            inputs.pop("stage_loss_mask", None)
         t1 = time.monotonic()
 
         if not self._is_pytorch_model:
@@ -114,7 +140,17 @@ class Policy(BasePolicy):
         observation = _model.Observation.from_dict(inputs)
         t3 = time.monotonic()
 
-        if self._returns_stage:
+        if playing is not None:
+            actions, stage_logits = self._sample_realtime(
+                sample_rng_or_pytorch_device,
+                observation,
+                jnp.asarray(previous)[None],
+                jnp.int32(delay),
+                jnp.int32(len(rest)),
+                **sample_kwargs,
+            )
+            outputs = {"state": inputs["state"], "actions": actions, "stage_logits": stage_logits}
+        elif self._returns_stage:
             actions, stage_logits = self._sample_actions(sample_rng_or_pytorch_device, observation, **sample_kwargs)
             outputs = {
                 "state": inputs["state"],

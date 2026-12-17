@@ -247,8 +247,8 @@ def warm(policy: _policy.Policy, model_id: str, train_config) -> None:
 def create_roster(
     roster: Roster, *, default_prompt: str | None = None
 ) -> tuple[dict[str, _base_policy.BasePolicy], str]:
-    """The roster's policies by id, each compiled on a client-shaped request before serving starts (a first request
-    that compiled would outlast the client's ping timeout), and the default id."""
+    """The roster's policies by id, each compiled on client-shaped requests before serving starts, a chunk and one
+    continuing a chunk (a first request that compiled would outlast the client's ping timeout), and the default id."""
     doc = json.loads(pathlib.Path(roster.path).read_text())
     policies = {}
     variants = box_variants(roster.boxes_dir, roster.tracker, sim=roster.sim)
@@ -264,7 +264,9 @@ def create_roster(
             # each id its own anchor: a robot's trial runs on one id
             return anchored(recorded(policy, mid), train_config, sim=roster.sim)
 
-        served(m["id"]).infer(rena_policy.make_rena_example())
+        example = rena_policy.make_rena_example()
+        served(m["id"]).infer(example)
+        served(m["id"]).infer({**example, _policy.RTC_PREVIOUS: np.zeros((1, 7), np.float32), _policy.RTC_DELAY: 1})
         logging.info("Loaded %s (%s) from %s", m["id"], m["config"], m["dir"])
         policies[m["id"]] = served(m["id"])
         policies.update(variants(m, served, train_config))

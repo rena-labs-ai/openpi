@@ -1012,3 +1012,19 @@ def test_a_reconnect_after_the_reuse_window_starts_a_new_trial(monkeypatch):
     now[0] += 31.0
     boxes.for_connection("70.48.185.28").infer(_pick())
     assert asked == ["pick up the stuffed toys", "pick up the stuffed toys"]
+
+
+def test_a_client_that_sends_its_last_command_is_anchored_on_it():
+    echo = _Echo()
+    anchor = rena_policy.CommandAnchor(echo)
+    state = np.zeros(7, np.float32)
+    state[1] = -1.0
+    anchor.infer({"observation.state": state, "prompt": "pick lego"})
+    commanded = state + 0.07
+    anchor.infer({"observation.state": state + 0.05, "prompt": "pick lego", "observation.prev_action": commanded})
+    np.testing.assert_allclose(echo.prev[1], commanded)
+
+    into_the_shell = commanded.copy()
+    into_the_shell[1] = rena_policy.J2_HELD_MAX + 0.1
+    anchor.infer({"observation.state": state, "prompt": "pick lego", "observation.prev_action": into_the_shell})
+    assert echo.prev[2][1] == pytest.approx(rena_policy.J2_HELD_MAX)

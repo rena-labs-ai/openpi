@@ -1,4 +1,5 @@
 import logging
+from typing import NamedTuple
 
 import einops
 import flax.nnx as nnx
@@ -108,6 +109,24 @@ def stage_ce_and_acc(logits, labels, mask=None):
     ce = -jnp.sum(jnp.sum(onehot * logp, axis=-1) * weight) / n
     acc = jnp.sum((jnp.argmax(logits, axis=-1) == labels) * weight) / n
     return ce, acc
+
+
+class Guide(NamedTuple):
+    """What real-time chunking's guided inpainting steers a chunk towards (arXiv:2506.07339)."""
+
+    previous: at.Float[at.Array, "b ah ad"]
+    weights: at.Float[at.Array, " ah"]
+    max_guidance_weight: float
+
+
+def prefix_weights(start: at.Int[at.Array, ""], end: at.Int[at.Array, ""], total: int) -> at.Float[at.Array, " total"]:
+    """Real-time chunking's soft mask over a chunk's steps, its exponential schedule: 1 on the first `start` steps,
+    falling to 0 at `end`, 0 from there on."""
+    start = jnp.minimum(start, end)
+    i = jnp.arange(total)
+    w = jnp.clip((start - 1 - i) / (end - start + 1) + 1, 0, 1)
+    w = w * jnp.expm1(w) / (jnp.e - 1)
+    return jnp.where(i >= end, 0.0, w)
 
 
 class Pi0(_model.BaseModel):
@@ -389,6 +408,7 @@ class Pi0(_model.BaseModel):
         observation: _model.Observation,
         num_steps: int | at.Int[at.Array, ""],
         noise: at.Float[at.Array, "b ah ad"] | None,
+        guide: Guide | None = None,
     ):
         """Shared denoising loop. Returns (x_0, prefix_out, prefix_mask, n_img_tokens).
 
@@ -411,8 +431,7 @@ class Pi0(_model.BaseModel):
             [prefix_tokens, None], mask=prefix_attn_mask, positions=positions
         )
 
-        def step(carry):
-            x_t, time = carry
+        def velocity(x_t, time):
             suffix_tokens, suffix_mask, suffix_ar_mask, adarms_cond = self.embed_suffix(
                 observation, x_t, jnp.broadcast_to(time, batch_size)
             )
@@ -441,8 +460,23 @@ class Pi0(_model.BaseModel):
                 adarms_cond=[None, adarms_cond],
             )
             assert prefix_out is None
-            v_t = self.action_out_proj(suffix_out[:, -self.action_horizon :])
+            return self.action_out_proj(suffix_out[:, -self.action_horizon :])
 
+        def step(carry):
+            x_t, time = carry
+            if guide is None:
+                return x_t + dt * velocity(x_t, time), time + dt
+
+            def denoise(x):
+                v = velocity(x, time)
+                return x - time * v, v
+
+            x_0_hat, vjp, v_t = jax.vjp(denoise, x_t, has_aux=True)
+            correction = vjp((guide.previous - x_0_hat) * guide.weights[None, :, None])[0]
+            tau = 1 - time
+            inv_r2 = ((1 - tau) ** 2 + tau**2) / (1 - tau) ** 2
+            c = jnp.nan_to_num((1 - tau) / tau, posinf=guide.max_guidance_weight)
+            v_t = v_t - jnp.minimum(c * inv_r2, guide.max_guidance_weight) * correction
             return x_t + dt * v_t, time + dt
 
         def cond(carry):
@@ -475,5 +509,28 @@ class Pi0(_model.BaseModel):
     ):
         """Like sample_actions, but also returns the stage head's raw logits."""
         x_0, prefix_out, prefix_mask, n_img_tokens = self._sample_actions_impl(rng, observation, num_steps, noise)
+        stage_logits = self._stage_logits_from_prefix(prefix_out, prefix_mask, n_img_tokens)
+        return x_0, stage_logits
+
+    def sample_actions_realtime_and_stage(
+        self,
+        rng: at.KeyArrayLike,
+        observation: _model.Observation,
+        previous_chunk: at.Float[at.Array, "b ah ad"],
+        inference_delay: at.Int[at.Array, ""],
+        prefix_attention_horizon: at.Int[at.Array, ""],
+        *,
+        num_steps: int | at.Int[at.Array, ""] = 10,
+        max_guidance_weight: float = 5.0,
+        noise: at.Float[at.Array, "b ah ad"] | None = None,
+    ):
+        """Like sample_actions_and_stage, but a chunk that continues `previous_chunk`, the rest of the chunk playing
+        when the observation was taken, aligned to start at this chunk's first step and in the model's action space:
+        its first `inference_delay` steps, which play while this inference runs, are kept, and the steps up to
+        `prefix_attention_horizon` lean on it less and less."""
+        weights = prefix_weights(inference_delay, prefix_attention_horizon, self.action_horizon)
+        x_0, prefix_out, prefix_mask, n_img_tokens = self._sample_actions_impl(
+            rng, observation, num_steps, noise, guide=Guide(previous_chunk, weights, max_guidance_weight)
+        )
         stage_logits = self._stage_logits_from_prefix(prefix_out, prefix_mask, n_img_tokens)
         return x_0, stage_logits
