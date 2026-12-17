@@ -219,6 +219,8 @@ class WebsocketPolicyServer:
         if policy is None:  # raced a set change since process_request
             await websocket.close(code=websockets.frames.CloseCode.POLICY_VIOLATION)
             return
+        if hasattr(policy, "for_connection"):  # a policy with a client's trial state gives each client its own
+            policy = policy.for_connection()
         if self._policies is None:
             metadata = self._metadata
         else:
