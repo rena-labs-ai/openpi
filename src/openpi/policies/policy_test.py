@@ -7,6 +7,7 @@ import numpy as np
 from openpi_client import action_chunk_broker
 import pytest
 
+from openpi import transforms as _transforms
 from openpi.models import model as _model
 from openpi.policies import aloha_policy
 from openpi.policies import policy_config as _policy_config
@@ -140,3 +141,22 @@ def test_a_request_continuing_a_chunk_samples_it_held_at_its_last_step_to_a_full
     rest = np.full((1, 7), 0.5, np.float32)
     out = Policy(_FakeRealtimeModel()).infer({**_example(), "rtc_previous": rest, "rtc_delay": 3})
     np.testing.assert_allclose(out["actions"], np.full((2, 7), 0.5 * 3 + 1))
+
+
+def test_a_continued_chunk_is_guided_in_the_action_space_the_model_samples():
+    mask = _transforms.make_bool_mask(6, -1)
+    policy = Policy(
+        _FakeRealtimeModel(),
+        transforms=[_transforms.DeltaActions(mask)],
+        # Unnormalize copies the read-only model output before AbsoluteActions writes into it
+        output_transforms=[lambda d: {**d, "actions": np.array(d["actions"])}, _transforms.AbsoluteActions(mask)],
+    )
+    example = {**_example(), "state": np.full((7,), 0.25, np.float32)}
+    out = policy.infer({**example, "rtc_previous": np.full((1, 7), 0.5, np.float32), "rtc_delay": 3})
+    # joints guided as deltas from the state (0.25) and added back; the gripper absolute
+    np.testing.assert_allclose(out["actions"], np.tile([2.0] * 6 + [2.5], (2, 1)))
+
+
+def test_a_continued_chunk_without_its_delay_is_refused():
+    with pytest.raises(ValueError, match="rtc_delay"):
+        Policy(_FakeRealtimeModel()).infer({**_example(), "rtc_previous": np.full((1, 7), 0.5, np.float32)})

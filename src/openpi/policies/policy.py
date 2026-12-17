@@ -105,6 +105,8 @@ class Policy(BasePolicy):
         # Make a copy since transformations may modify the inputs in place.
         inputs = jax.tree.map(lambda x: x, obs)
         playing, delay = inputs.pop(RTC_PREVIOUS, None), inputs.pop(RTC_DELAY, None)
+        if playing is not None and (delay is None or not hasattr(self, "_sample_realtime")):
+            raise ValueError(f"a request continuing a chunk needs {RTC_DELAY} and a model that samples one")
         if playing is not None:
             # the rest of the chunk playing, in the request's action space; held at its last step to a full chunk
             rest = np.asarray(playing, dtype=np.float32)[: self._model.action_horizon]
