@@ -90,7 +90,7 @@ def _named_boxes(monkeypatch):
         data=training_config.LeRobotRenaDataConfig(anchor="command", boxes_in="image"),
         model=types.SimpleNamespace(fake_obs=lambda: None),
     )
-    calls = types.SimpleNamespace(locates=[], got=[], warmed=[])
+    calls = types.SimpleNamespace(locates=[], got=[], warmed=[], continued=[])
 
     def gemini_locate(boxes_dir, *, min_box_area, named):
         calls.locates.append(named)
@@ -104,6 +104,8 @@ def _named_boxes(monkeypatch):
             calls.warmed.append(self.ckpt)
 
         def infer(self, obs):
+            if "rtc_previous" in obs:
+                calls.continued.append(self.ckpt)
             calls.got.append((obs["prompt"], obs.get("target_boxes", {}).get("image_0")))
             return {"actions": np.zeros((2, 7), np.float32)}
 
@@ -159,6 +161,7 @@ def test_a_roster_entry_asking_for_named_boxes_is_served_and_recorded_under_its_
     policies, default = serve_policy.create_roster(serve_policy.Roster(path=str(roster), record_dir=str(records)))
     assert sorted(policies) == ["ours/1", "ours/1+box_names"]
     assert default == "ours/1+box_names"
+    assert calls.continued == ["/nvme/ours/1"]
     _pick_lego(policies["ours/1+box_names"])
     assert calls.got[-1] == ("pick red lego brick", [0.1, 0.1, 0.2, 0.2])
     assert (records / "ours" / "1+box_names").is_dir()
