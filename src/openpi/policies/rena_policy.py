@@ -701,7 +701,7 @@ class CommandAnchor(_base_policy.BasePolicy):
         else:
             played = prompt == self._prompt and self._chunk_s <= waited <= self._chunk_s + self._late_s
         if "observation.prev_action" in obs:
-            prev = obs["observation.prev_action"]
+            prev = held_last_step([obs["observation.prev_action"]])
         else:
             prev = self._last_command if played else obs["observation.state"]
         out = self._policy.infer({**obs, "observation.prev_action": np.asarray(prev, dtype=np.float32)})

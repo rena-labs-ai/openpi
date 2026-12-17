@@ -1023,3 +1023,8 @@ def test_a_client_that_sends_its_last_command_is_anchored_on_it():
     commanded = state + 0.07
     anchor.infer({"observation.state": state + 0.05, "prompt": "pick lego", "observation.prev_action": commanded})
     np.testing.assert_allclose(echo.prev[1], commanded)
+
+    into_the_shell = commanded.copy()
+    into_the_shell[1] = rena_policy.J2_HELD_MAX + 0.1
+    anchor.infer({"observation.state": state, "prompt": "pick lego", "observation.prev_action": into_the_shell})
+    assert echo.prev[2][1] == pytest.approx(rena_policy.J2_HELD_MAX)
