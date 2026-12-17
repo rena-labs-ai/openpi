@@ -48,6 +48,28 @@ py=(uv run --no-sync python)
 
 # Some Fir nodes have GPUs that CUDA cannot open (2026-11-23): stop within a minute, so the next chunk resumes elsewhere.
 "${py[@]}" -c "import jax; jax.devices('gpu')" || { echo "CUDA cannot open the GPUs on $(hostname -s)"; exit 1; }
+# Reads from a busy Lustre stall the data workers (12 s steps while a checkpoint is written), so the datasets the config
+# reads are copied to node-local disk, about a minute for v6 and its VL sets; every other dataset stays a link to Lustre.
+local_home=$SLURM_TMPDIR/lerobot_home
+for d in "$HF_LEROBOT_HOME"/*/*; do
+    mkdir -p "$local_home/$(basename "$(dirname "$d")")"
+    ln -s "$d" "$local_home/${d#"$HF_LEROBOT_HOME"/}"
+done
+"${py[@]}" -c '
+import sys
+from openpi.training import config
+c = config.get_config(sys.argv[1])
+names = [c.data.repo_id, *c.data.vl_datasets, *c.language_holdouts, *c.detect_holdouts]
+print("\n".join(sorted({"/".join(n.split("/")[:2]) for n in names if n})))' "$config" |
+    while read -r set; do
+        [ -L "$local_home/$set" ] || continue
+        echo "$set"
+    done | xargs -P 4 -I{} bash -c 'set -o pipefail
+        rm "$2/$3" && mkdir "$2/$3" && tar -C "$1/$3" -chf - . | tar -C "$2/$3" -xf - ||
+            { rm -rf "${2:?}/$3"; ln -s "$1/$3" "$2/$3"; echo "$3: copy failed, read from Lustre"; }' _ \
+    "$HF_LEROBOT_HOME" "$local_home" {}
+echo "copied to $local_home: $(du -sh "$local_home" | cut -f1)"
+export HF_LEROBOT_HOME=$local_home
 "${py[@]}" scripts/compute_rena_norm_stats.py --config-name "$config"
 resume=()
 if ls "$ckpt/$config/$exp" 2>/dev/null | grep -qE '^[0-9]+$'; then
