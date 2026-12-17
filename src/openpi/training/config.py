@@ -1284,6 +1284,15 @@ _CONFIGS = [
         repo_id="rena/rena_autolabel_v6_interp",
         num_train_steps=41_000,
     ),
+    # pi05_rena_cotrain_grounding_mv_picktail_v6 with the backbone's language model trained through LoRA
+    _rena_grounding(
+        "pi05_rena_cotrain_grounding_mv_picktail_v6_lora",
+        pick_tail=True,
+        toronto=True,
+        repo_id="rena/rena_autolabel_v6_interp",
+        num_train_steps=41_000,
+        lora=True,
+    ),
     # pi05_rena_tor_interp and pi05_rena_tor_cotrain with the backbone's language model trained through LoRA
     _rena(
         "pi05_rena_tor_lora",
