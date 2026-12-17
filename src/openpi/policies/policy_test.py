@@ -42,6 +42,17 @@ class _FakeActionOnlyModel(nnx.Module):
         return jnp.zeros((b, self.action_horizon, self.action_dim))
 
 
+class _FakeRealtimeModel(_FakeStageModel):
+    """Answers a continued chunk with the previous chunk it was given, scaled by the delay."""
+
+    def sample_actions_realtime_and_stage(
+        self, rng, observation, previous_chunk, inference_delay, prefix_attention_horizon, *, num_steps=10, noise=None
+    ):
+        b = observation.state.shape[0]
+        stage_logits = jnp.broadcast_to(jnp.array([0.0, 5.0, 0.0]), (b, 3))
+        return previous_chunk * inference_delay + prefix_attention_horizon, stage_logits
+
+
 def _example():
     # unbatched obs in openpi internal format; Policy.infer adds the batch dim.
     return {
@@ -123,3 +134,9 @@ def test_broker():
     for _ in range(config.model.action_horizon):
         outputs = broker.infer(example)
         assert outputs["actions"].shape == (14,)
+
+
+def test_a_request_continuing_a_chunk_samples_it_held_at_its_last_step_to_a_full_chunk():
+    rest = np.full((1, 7), 0.5, np.float32)
+    out = Policy(_FakeRealtimeModel()).infer({**_example(), "rtc_previous": rest, "rtc_delay": 3})
+    np.testing.assert_allclose(out["actions"], np.full((2, 7), 0.5 * 3 + 1))

@@ -666,7 +666,8 @@ class CommandAnchor(_base_policy.BasePolicy):
     further in.
 
     A request with stage_only, a stage reading the client takes while a chunk plays, gets the measured joints and
-    leaves the last command and the clock as they were.
+    leaves the last command and the clock as they were. A client that knows its last command, as one continuing the
+    chunk it plays does (Policy's rtc_previous), sends it as observation.prev_action.
 
     With sim, the clock says nothing (a simulator plays chunks at its own pace): a request with the same prompt gets
     the last step unless the arm is more than SIM_NEW_TRIAL_RAD from it, as after a reset for a new trial."""
@@ -699,7 +700,10 @@ class CommandAnchor(_base_policy.BasePolicy):
             played = sim_same_trial(prompt, self._prompt, self._last_command, obs["observation.state"])
         else:
             played = prompt == self._prompt and self._chunk_s <= waited <= self._chunk_s + self._late_s
-        prev = self._last_command if played else obs["observation.state"]
+        if "observation.prev_action" in obs:
+            prev = obs["observation.prev_action"]
+        else:
+            prev = self._last_command if played else obs["observation.state"]
         out = self._policy.infer({**obs, "observation.prev_action": np.asarray(prev, dtype=np.float32)})
         self._prompt, self._last_command = prompt, held_last_step(out["actions"])
         self._chunk_s = len(out["actions"]) / self._fps
