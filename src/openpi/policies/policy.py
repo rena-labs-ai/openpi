@@ -174,3 +174,7 @@ class PolicyRecorder(_base_policy.BasePolicy):
 
         np.save(output_path, np.asarray(data))
         return results
+
+    @property
+    def metadata(self) -> dict[str, Any]:
+        return self._policy.metadata

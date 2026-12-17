@@ -20,6 +20,7 @@ import openpi.models.tokenizer as _tokenizer
 import openpi.policies.aloha_policy as aloha_policy
 import openpi.policies.droid_policy as droid_policy
 import openpi.policies.libero_policy as libero_policy
+import openpi.policies.rena_policy as rena_policy
 import openpi.shared.download as _download
 import openpi.shared.normalize as _normalize
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
@@ -356,6 +357,25 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
             repack_transforms=repack_transform,
             data_transforms=data_transforms,
             model_transforms=model_transforms,
+        )
+
+
+@dataclasses.dataclass(frozen=True)
+class LeRobotRenaDataConfig(DataConfigFactory):
+    @override
+    def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
+        delta_action_mask = _transforms.make_bool_mask(6, -1)
+        return dataclasses.replace(
+            self.create_base_config(assets_dirs, model_config),
+            data_transforms=_transforms.Group(
+                inputs=[
+                    rena_policy.AnchorOnCommand(),
+                    rena_policy.RenaInputs(),
+                    _transforms.DeltaActions(delta_action_mask),
+                ],
+                outputs=[_transforms.AbsoluteActions(delta_action_mask), rena_policy.RenaOutputs()],
+            ),
+            model_transforms=ModelTransformFactory()(model_config),
         )
 
 
@@ -968,6 +988,14 @@ _CONFIGS = [
         overwrite=True,
         exp_name="debug_pi05",
         wandb_enabled=False,
+    ),
+    #
+    # Rena configs.
+    #
+    TrainConfig(
+        name="pi05_rena_tor_cotrain_grounding",
+        model=pi0_config.Pi0Config(pi05=True, action_horizon=50, num_stage_classes=7, discrete_state_input=True),
+        data=LeRobotRenaDataConfig(assets=AssetsConfig(asset_id="rena/rena_autolabel_v4_interp")),
     ),
     # RoboArena & PolaRiS configs.
     *roboarena_config.get_roboarena_configs(),

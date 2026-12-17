@@ -1,5 +1,6 @@
 from flax import nnx
 import jax
+import jax.numpy as jnp
 import numpy as np
 import pytest
 
@@ -137,3 +138,42 @@ def test_model_restore():
 
     actions = model.sample_actions(key, obs, num_steps=10)
     assert actions.shape == (batch_size, model.action_horizon, model.action_dim)
+
+
+def _dummy_params():
+    config = pi0_config.Pi0Config(pi05=True, paligemma_variant="dummy", action_expert_variant="dummy")
+    params = nnx.state(config.create(jax.random.key(0))).to_pure_dict()
+    return config, jax.tree.map(lambda x: np.asarray(x, jnp.bfloat16), params)
+
+
+def _real_builds(monkeypatch):
+    builds = []
+    create = pi0_config.Pi0Config.create
+
+    def counted(self, rng):
+        if not isinstance(rng, jax.core.Tracer):
+            builds.append(rng)
+        return create(self, rng)
+
+    monkeypatch.setattr(pi0_config.Pi0Config, "create", counted)
+    return builds
+
+
+def test_a_checkpoint_with_every_leaf_loads_without_initializing_the_model(monkeypatch):
+    config, params = _dummy_params()
+    builds = _real_builds(monkeypatch)
+    loaded = nnx.state(config.load(params)).to_pure_dict()
+    assert builds == []
+    jax.tree.map(np.testing.assert_array_equal, loaded, params)
+
+
+def test_a_leaf_the_checkpoint_lacks_keeps_its_initial_value(monkeypatch):
+    config, params = _dummy_params()
+    head = params.pop("stage_head_out")
+    builds = _real_builds(monkeypatch)
+    loaded = nnx.state(config.load(params)).to_pure_dict()
+    assert len(builds) == 1
+    jax.tree.map(
+        lambda x, y: np.testing.assert_array_equal(np.asarray(x, jnp.bfloat16), y), loaded["stage_head_out"], head
+    )
+    jax.tree.map(np.testing.assert_array_equal, {k: v for k, v in loaded.items() if k != "stage_head_out"}, params)

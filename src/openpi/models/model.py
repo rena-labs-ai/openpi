@@ -248,13 +248,11 @@ class BaseModelConfig(abc.ABC):
 
         Parameters present in the model but absent from `params` (e.g. a head added
         after the checkpoint was saved, like the stage-classification head) are left
-        at their freshly-initialized values. We therefore initialize the model for
-        real (rather than `eval_shape`) so the un-restored leaves carry real init
-        weights, validate shapes/dtypes for the overlapping leaves, then overlay the
-        loaded params.
+        at their freshly-initialized values, so a model the checkpoint does not cover
+        is initialized for real before the loaded params are overlaid. One it covers
+        is built with `eval_shape`, which never holds a float32 copy of the weights.
         """
-        model = self.create(jax.random.key(0))
-        graphdef, state = nnx.split(model)
+        graphdef, state = nnx.split(nnx.eval_shape(self.create, jax.random.key(0)))
         pure = state.to_pure_dict()
         if remove_extra_params:
             params = ocp.transform_utils.intersect_trees(pure, params)
@@ -262,6 +260,9 @@ class BaseModelConfig(abc.ABC):
         # missing from the checkpoint keep their init values.
         expected = ocp.transform_utils.intersect_trees(pure, params)
         at.check_pytree_equality(expected=expected, got=params, check_shapes=True, check_dtypes=False)
+        if traverse_util.flatten_dict(expected).keys() != traverse_util.flatten_dict(pure).keys():
+            logger.info("The checkpoint lacks some of the model's leaves: initializing it for real")
+            graphdef, state = nnx.split(self.create(jax.random.key(0)))
         state.replace_by_pure_dict(params)
         return nnx.merge(graphdef, state)
 

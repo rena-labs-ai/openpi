@@ -17,6 +17,7 @@ from openpi_client import base_policy as _base_policy
 from openpi_client import msgpack_numpy
 import websockets.asyncio.server as _server
 import websockets.frames
+from websockets.protocol import State
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,10 @@ class _ProbeRefusedError(Exception):
     def __init__(self, retry_after: float):
         super().__init__(retry_after)
         self.retry_after = retry_after
+
+
+class _ClosedError(Exception):
+    """A queued request whose connection closed before the worker reached it."""
 
 
 class _InferenceQueue:
@@ -206,6 +211,8 @@ class WebsocketPolicyServer:
         if policy is None:  # raced a set change since process_request
             await websocket.close(code=websockets.frames.CloseCode.POLICY_VIOLATION)
             return
+        if hasattr(policy, "for_connection"):  # a policy with a client's trial state gives each client its own
+            policy = policy.for_connection(websocket.remote_address[0])
         if self._policies is None:
             metadata = self._metadata
         else:
@@ -232,21 +239,30 @@ class WebsocketPolicyServer:
                 t2b = time.monotonic()
 
                 # QC probes don't count as robot activity for /healthz.
-                if obs.pop("_qc_probe", False):
-                    priority = _PROBE
-                    job = functools.partial(self._run_probe, policy.infer, obs)
-                else:
-                    priority = _ROBOT
-                    job = functools.partial(self._run_robot, policy.infer, obs)
-                self._in_flight += 1
+                probe = obs.pop("_qc_probe", False)
                 try:
-                    action = await asyncio.wrap_future(self._inference.submit(priority, job))
+                    if probe and (hold_left := self.probe_hold_left()) > 0:
+                        raise _ProbeRefusedError(hold_left)
+                    if hasattr(policy, "prepare"):
+                        obs = await asyncio.to_thread(policy.prepare, obs)
+                    t2c = time.monotonic()
+                    if probe:
+                        priority = _PROBE
+                        job = functools.partial(self._run_probe, policy.infer, obs)
+                    else:
+                        priority = _ROBOT
+                        job = functools.partial(self._run_robot, policy.infer, obs)
+                    self._in_flight += 1
+                    try:
+                        action = await asyncio.wrap_future(
+                            self._inference.submit(priority, functools.partial(_unless_closed, websocket, job))
+                        )
+                    finally:
+                        self._in_flight -= 1
                 except _ProbeRefusedError as refused:
                     logger.info(f"QC probe refused: {refused.retry_after:.0f}s of robot hold left")
                     await websocket.send(packer.pack({"_qc_refused": True, "retry_after": refused.retry_after}))
                     continue
-                finally:
-                    self._in_flight -= 1
                 t3 = time.monotonic()
 
                 policy_timing = action.pop("policy_timing", {})
@@ -258,7 +274,8 @@ class WebsocketPolicyServer:
                     "recv_ms": (t1 - t0) * 1000,
                     "unpack_ms": (t2 - t1) * 1000,
                     "jpeg_decode_ms": (t2b - t2) * 1000,
-                    "infer_ms": (t3 - t2b) * 1000,
+                    "prepare_ms": (t2c - t2b) * 1000,
+                    "infer_ms": (t3 - t2c) * 1000,
                     "pack_ms": (t4 - t3) * 1000,
                     **policy_timing,
                 }
@@ -274,7 +291,7 @@ class WebsocketPolicyServer:
                 pt = policy_timing
                 logger.info(
                     f"[req {req_count}] recv={(t1-t0)*1000:.0f}ms | unpack={(t2-t1)*1000:.0f}ms | "
-                    f"jpeg_dec={(t2b-t2)*1000:.0f}ms | "
+                    f"jpeg_dec={(t2b-t2)*1000:.0f}ms | prep={(t2c-t2b)*1000:.0f}ms | "
                     f"in_xform={pt.get('input_transform_ms',0):.0f}ms | to_dev={pt.get('to_device_ms',0):.0f}ms | "
                     f"build_obs={pt.get('build_obs_ms',0):.0f}ms | sample={pt.get('sample_actions_ms',0):.0f}ms | "
                     f"to_np={pt.get('to_numpy_ms',0):.0f}ms | out_xform={pt.get('output_transform_ms',0):.0f}ms | "
@@ -285,6 +302,9 @@ class WebsocketPolicyServer:
             except websockets.ConnectionClosed:
                 logger.info(f"Connection from {websocket.remote_address} closed")
                 break
+            except _ClosedError:
+                logger.info(f"Connection from {websocket.remote_address} closed while its request waited: skipped")
+                break
             except Exception:
                 await websocket.send(traceback.format_exc())
                 await websocket.close(
@@ -292,6 +312,14 @@ class WebsocketPolicyServer:
                     reason="Internal server error. Traceback included in previous frame.",
                 )
                 raise
+
+
+def _unless_closed(websocket, job):
+    """The job, unless its client has gone: a client that gave up and sent the request again on a new connection
+    would otherwise have the worker answer both."""
+    if websocket.state is not State.OPEN:
+        raise _ClosedError
+    return job()
 
 
 def _decode_jpeg_images(obs: dict) -> dict:
