@@ -1,4 +1,5 @@
 import logging
+from typing import NamedTuple
 
 import einops
 import flax.nnx as nnx
@@ -108,6 +109,14 @@ def stage_ce_and_acc(logits, labels, mask=None):
     ce = -jnp.sum(jnp.sum(onehot * logp, axis=-1) * weight) / n
     acc = jnp.sum((jnp.argmax(logits, axis=-1) == labels) * weight) / n
     return ce, acc
+
+
+class Guide(NamedTuple):
+    """What real-time chunking's guided inpainting steers a chunk towards (arXiv:2506.07339)."""
+
+    previous: at.Float[at.Array, "b ah ad"]
+    weights: at.Float[at.Array, " ah"]
+    max_guidance_weight: float
 
 
 def prefix_weights(start: at.Int[at.Array, ""], end: at.Int[at.Array, ""], total: int) -> at.Float[at.Array, " total"]:
@@ -399,12 +408,9 @@ class Pi0(_model.BaseModel):
         observation: _model.Observation,
         num_steps: int | at.Int[at.Array, ""],
         noise: at.Float[at.Array, "b ah ad"] | None,
-        guide: tuple[at.Float[at.Array, "b ah ad"], at.Float[at.Array, " ah"], float] | None = None,
+        guide: Guide | None = None,
     ):
         """Shared denoising loop. Returns (x_0, prefix_out, prefix_mask, n_img_tokens).
-
-        guide, (previous chunk, weights, max guidance weight), steers each step towards the previous chunk where the
-        weights are nonzero: real-time chunking's guided inpainting (Black et al. 2025, arXiv:2506.07339).
 
         prefix_out / n_img_tokens are captured from the prefix forward pass so the
         stage head can pool over image tokens without a second forward pass.
@@ -460,18 +466,17 @@ class Pi0(_model.BaseModel):
             x_t, time = carry
             if guide is None:
                 return x_t + dt * velocity(x_t, time), time + dt
-            previous, weights, max_guidance_weight = guide
 
             def denoise(x):
                 v = velocity(x, time)
                 return x - time * v, v
 
             x_0_hat, vjp, v_t = jax.vjp(denoise, x_t, has_aux=True)
-            correction = vjp((previous - x_0_hat) * weights[None, :, None])[0]
-            # the paper's weight, with its time (0 at noise) as 1 - time; the velocity here points towards noise
-            inv_r2 = ((1 - time) ** 2 + time**2) / time**2
-            c = jnp.nan_to_num(time / (1 - time), posinf=max_guidance_weight)
-            v_t = v_t - jnp.minimum(c * inv_r2, max_guidance_weight) * correction
+            correction = vjp((guide.previous - x_0_hat) * guide.weights[None, :, None])[0]
+            tau = 1 - time
+            inv_r2 = ((1 - tau) ** 2 + tau**2) / (1 - tau) ** 2
+            c = jnp.nan_to_num((1 - tau) / tau, posinf=guide.max_guidance_weight)
+            v_t = v_t - jnp.minimum(c * inv_r2, guide.max_guidance_weight) * correction
             return x_t + dt * v_t, time + dt
 
         def cond(carry):
@@ -525,7 +530,7 @@ class Pi0(_model.BaseModel):
         `prefix_attention_horizon` lean on it less and less."""
         weights = prefix_weights(inference_delay, prefix_attention_horizon, self.action_horizon)
         x_0, prefix_out, prefix_mask, n_img_tokens = self._sample_actions_impl(
-            rng, observation, num_steps, noise, guide=(previous_chunk, weights, max_guidance_weight)
+            rng, observation, num_steps, noise, guide=Guide(previous_chunk, weights, max_guidance_weight)
         )
         stage_logits = self._stage_logits_from_prefix(prefix_out, prefix_mask, n_img_tokens)
         return x_0, stage_logits

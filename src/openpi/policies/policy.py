@@ -108,7 +108,6 @@ class Policy(BasePolicy):
         if playing is not None and (delay is None or not hasattr(self, "_sample_realtime")):
             raise ValueError(f"a request continuing a chunk needs {RTC_DELAY} and a model that samples one")
         if playing is not None:
-            # the rest of the chunk playing, in the request's action space; held at its last step to a full chunk
             rest = np.asarray(playing, dtype=np.float32)[: self._model.action_horizon]
             held = np.repeat(rest[-1:], self._model.action_horizon - len(rest), axis=0)
             inputs["actions"] = np.concatenate([rest, held])

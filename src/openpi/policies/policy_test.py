@@ -44,8 +44,6 @@ class _FakeActionOnlyModel(nnx.Module):
 
 
 class _FakeRealtimeModel(_FakeStageModel):
-    """Answers a continued chunk with the previous chunk it was given, scaled by the delay."""
-
     def sample_actions_realtime_and_stage(
         self, rng, observation, previous_chunk, inference_delay, prefix_attention_horizon, *, num_steps=10, noise=None
     ):
@@ -151,10 +149,12 @@ def test_a_continued_chunk_is_guided_in_the_action_space_the_model_samples():
         # Unnormalize copies the read-only model output before AbsoluteActions writes into it
         output_transforms=[lambda d: {**d, "actions": np.array(d["actions"])}, _transforms.AbsoluteActions(mask)],
     )
-    example = {**_example(), "state": np.full((7,), 0.25, np.float32)}
-    out = policy.infer({**example, "rtc_previous": np.full((1, 7), 0.5, np.float32), "rtc_delay": 3})
-    # joints guided as deltas from the state (0.25) and added back; the gripper absolute
-    np.testing.assert_allclose(out["actions"], np.tile([2.0] * 6 + [2.5], (2, 1)))
+    state, rest, rest_steps, delay = 0.25, 0.5, 1, 3
+    example = {**_example(), "state": np.full((7,), state, np.float32)}
+    out = policy.infer({**example, "rtc_previous": np.full((rest_steps, 7), rest, np.float32), "rtc_delay": delay})
+    guided_joint = (rest - state) * delay + rest_steps + state
+    guided_gripper = rest * delay + rest_steps
+    np.testing.assert_allclose(out["actions"], np.tile([guided_joint] * 6 + [guided_gripper], (2, 1)))
 
 
 def test_a_continued_chunk_without_its_delay_is_refused():

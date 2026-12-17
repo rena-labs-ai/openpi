@@ -131,7 +131,6 @@ def main(
         for (_, b), a in zip(batch, a_abs, strict=True):
             commanded = np.array(b["action"], dtype=np.float32)
             want.append(commanded[1:].copy())
-            # the arm's last command at t1 is A's, and the rest of A, held at its last step, is the chunk to follow
             commanded[0] = a[s - 1]
             commanded[1:] = np.concatenate([a[s:], np.repeat(a[-1:], s, axis=0)])
             xs1.append(inputs(b | {"action": commanded}))
