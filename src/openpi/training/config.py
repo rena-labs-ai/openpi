@@ -815,7 +815,7 @@ def _rena(
         if targets != "none"
         else (),
         fsdp_devices=4,
-        num_workers=8,
+        num_workers=16,
     )
 
 
