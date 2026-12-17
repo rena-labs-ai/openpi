@@ -369,10 +369,12 @@ def main(config: _config.TrainConfig):
     )
     init_wandb(config, resuming=resuming, enabled=config.wandb_enabled)
 
+    # A checkpoint saved at step n trained on batches 0 to n.
     data_loader = _data_loader.create_data_loader(
         config,
         sharding=data_sharding,
         shuffle=True,
+        start_batch=checkpoint_manager.latest_step() + 1 if resuming else 0,
     )
     data_iter = iter(data_loader)
     batch = next(data_iter)

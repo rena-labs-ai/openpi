@@ -140,8 +140,9 @@ class VLInputs(transforms.DataTransformFn):
 
 
 class MixedDataset(torch.utils.data.Dataset):
-    """The robot dataset's indices, each one drawn instead, with probability share, from one of the vision-language
-    datasets (picked by weight, evenly by default); fixed per index and seed, as the loader's shuffling expects."""
+    """Every robot index, followed by as many vision-language samples as make them share of the whole, so an epoch
+    trains each robot frame once. A vision-language index draws from one of the vision-language datasets (picked by
+    weight, evenly by default), fixed per index and seed, as the loader's shuffling expects."""
 
     def __init__(
         self,
@@ -151,16 +152,17 @@ class MixedDataset(torch.utils.data.Dataset):
         seed: int,
         weights: list[float] | None = None,
     ):
-        self._robot, self._vl, self._share, self._seed = robot, vl, share, seed
+        self._robot, self._vl, self._seed = robot, vl, seed
+        self._len = round(len(robot) / (1 - share))
         w = np.ones(len(vl)) if not weights else np.asarray(weights, float)
         self._p = w / w.sum()
 
     def __len__(self) -> int:
-        return len(self._robot)
+        return self._len
 
     def __getitem__(self, index: int) -> dict:
+        if index < len(self._robot):
+            return self._robot[index]
         rng = np.random.default_rng((self._seed, index))
-        if rng.random() < self._share:
-            source = self._vl[rng.choice(len(self._vl), p=self._p)]
-            return source[int(rng.integers(len(source)))]
-        return self._robot[index]
+        source = self._vl[rng.choice(len(self._vl), p=self._p)]
+        return source[int(rng.integers(len(source)))]

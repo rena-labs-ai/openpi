@@ -261,6 +261,7 @@ def create_data_loader(
     sharding: jax.sharding.Sharding | None = None,
     shuffle: bool = False,
     num_batches: int | None = None,
+    start_batch: int = 0,
     skip_norm_stats: bool = False,
     framework: Literal["jax", "pytorch"] = "jax",
 ) -> DataLoader[tuple[_model.Observation, _model.Actions]]:
@@ -271,6 +272,7 @@ def create_data_loader(
         sharding: The sharding to use for the data loader (JAX only).
         shuffle: Whether to shuffle the data.
         num_batches: Determines the number of batches to return.
+        start_batch: The batches a resumed run already trained on, which a shuffled loader skips.
         skip_norm_stats: Whether to skip data normalization.
         framework: The framework to use ("jax" or "pytorch").
     """
@@ -296,6 +298,7 @@ def create_data_loader(
         sharding=sharding,
         shuffle=shuffle,
         num_batches=num_batches,
+        start_batch=start_batch,
         num_workers=config.num_workers,
         seed=config.seed,
         skip_norm_stats=skip_norm_stats,
@@ -313,6 +316,7 @@ def create_torch_data_loader(
     skip_norm_stats: bool = False,
     shuffle: bool = False,
     num_batches: int | None = None,
+    start_batch: int = 0,
     num_workers: int = 0,
     seed: int = 0,
     framework: str = "jax",
@@ -372,6 +376,7 @@ def create_torch_data_loader(
         shuffle=(sampler is None and shuffle),  # Don't shuffle if using sampler
         sampler=sampler,
         num_batches=num_batches,
+        start_batch=start_batch,
         num_workers=num_workers,
         seed=seed,
         framework=framework,
@@ -421,6 +426,20 @@ def create_rlds_data_loader(
     return DataLoaderImpl(data_config, data_loader)
 
 
+class EpochShuffle(torch.utils.data.Sampler[int]):
+    """Endless epochs, each a permutation seeded by its epoch number, beginning start samples in: a resumed run
+    carries on where its checkpoint left off instead of replaying the first batches."""
+
+    def __init__(self, n: int, seed: int, start: int = 0):
+        self._n, self._seed, self._start = n, seed, start
+
+    def __iter__(self) -> Iterator[int]:
+        epoch, offset = divmod(self._start, self._n)
+        while True:
+            yield from np.random.default_rng((self._seed, epoch)).permutation(self._n)[offset:].tolist()
+            epoch, offset = epoch + 1, 0
+
+
 class TorchDataLoader:
     """Torch data loader implementation."""
 
@@ -433,6 +452,7 @@ class TorchDataLoader:
         shuffle: bool = False,
         sampler: torch.utils.data.Sampler | None = None,
         num_batches: int | None = None,
+        start_batch: int = 0,
         num_workers: int = 0,
         seed: int = 0,
         framework: str = "jax",
@@ -472,12 +492,13 @@ class TorchDataLoader:
         if num_workers > 0:
             mp_context = multiprocessing.get_context("spawn")
 
+        if shuffle and sampler is None:
+            sampler = EpochShuffle(len(dataset), seed, start_batch * local_batch_size)
         generator = torch.Generator()
         generator.manual_seed(seed)
         self._data_loader = torch.utils.data.DataLoader(
             typing.cast(torch.utils.data.Dataset, dataset),
             batch_size=local_batch_size,
-            shuffle=(sampler is None and shuffle),  # Don't shuffle if using sampler
             sampler=sampler,
             num_workers=num_workers,
             multiprocessing_context=mp_context,

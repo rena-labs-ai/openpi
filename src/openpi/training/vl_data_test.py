@@ -38,13 +38,14 @@ def test_a_vl_prompt_carries_no_state_where_robot_prompts_do(tmp_path):
     assert paligemma._tokenizer.decode(ids) == "Task: detect cup;\nAction: "  # noqa: SLF001
 
 
-def test_mixed_dataset_draws_about_its_share_from_the_vl_data():
-    robot, vl = [("robot", i) for i in range(5000)], [("vl", i) for i in range(10)]
+def test_a_mixed_epoch_holds_every_robot_frame_once_and_its_share_of_vl_samples():
+    robot, vl = [("robot", i) for i in range(4500)], [("vl", i) for i in range(10)]
     mixed = vl_data.MixedDataset(robot, [vl], share=0.1, seed=0)
     drawn = [mixed[i] for i in range(len(mixed))]
     assert len(mixed) == 5000
-    assert 0.08 < sum(d[0] == "vl" for d in drawn) / len(drawn) < 0.12
-    assert drawn == [mixed[i] for i in range(len(mixed))]  # fixed per index
+    assert [d for d in drawn if d[0] == "robot"] == robot
+    assert sum(d[0] == "vl" for d in drawn) == 500
+    assert drawn == [mixed[i] for i in range(len(mixed))]
 
 
 def test_mixed_dataset_draws_its_vl_sources_by_weight():
