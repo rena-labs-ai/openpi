@@ -104,14 +104,14 @@ class Policy(BasePolicy):
 
         # Make a copy since transformations may modify the inputs in place.
         inputs = jax.tree.map(lambda x: x, obs)
-        follow = inputs.pop(RTC_PREVIOUS, None), inputs.pop(RTC_DELAY, None)
-        if follow[0] is not None:
+        playing, delay = inputs.pop(RTC_PREVIOUS, None), inputs.pop(RTC_DELAY, None)
+        if playing is not None:
             # the rest of the chunk playing, in the request's action space; held at its last step to a full chunk
-            rest = np.asarray(follow[0], dtype=np.float32)[: self._model.action_horizon]
+            rest = np.asarray(playing, dtype=np.float32)[: self._model.action_horizon]
             held = np.repeat(rest[-1:], self._model.action_horizon - len(rest), axis=0)
             inputs["actions"] = np.concatenate([rest, held])
         inputs = self._input_transform(inputs)
-        if follow[0] is not None:
+        if playing is not None:
             previous = inputs.pop("actions")
             inputs.pop("action_loss_mask", None)
             inputs.pop("stage_loss_mask", None)
@@ -139,12 +139,12 @@ class Policy(BasePolicy):
         observation = _model.Observation.from_dict(inputs)
         t3 = time.monotonic()
 
-        if follow[0] is not None:
+        if playing is not None:
             actions, stage_logits = self._sample_realtime(
                 sample_rng_or_pytorch_device,
                 observation,
                 jnp.asarray(previous)[None],
-                jnp.int32(follow[1]),
+                jnp.int32(delay),
                 jnp.int32(len(rest)),
                 **sample_kwargs,
             )
