@@ -11,7 +11,7 @@ Both frames get the deployed prompt: the skill with its target's boxes held from
 holds them. The model is built as the server builds it (load_bf16).
 
     uv run scripts/eval_rena_rtc.py --config-name pi05_rena_cotrain_grounding_mv_picktail \
-        --checkpoint ~/scratch/ckpts/v4_cotrain_grounding_mv_picktail/29000 --out rtc.json
+        --checkpoint CKPT_DIR/29000 --out rtc.json
 """
 
 import dataclasses
