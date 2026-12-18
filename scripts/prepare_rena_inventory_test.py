@@ -7,31 +7,37 @@ OTHER = {"source_key": "robot7/renav2_pnp/ep2", "episode_index": 4, "fps": 10, "
 BOX, MISSED = [0.1, 0.1, 0.2, 0.2], [0.5, 0.5, 0.6, 0.6]
 
 
-def row(key, t, name):
-    boxes = {"image_0": BOX, "image_2": BOX}
-    return {"key": key, "t": t, "name": name, "boxes": boxes, "agree": ["image_2", "image_0"], "lookalike": False}
+def recording(moments, views=(), lookalikes=()):
+    return {
+        "boxes": [
+            {"t": t, "cam": cam, "name": name, "box": BOX} for t, name in moments for cam in ("image_0", "image_2")
+        ],
+        "moments": [{"t": t, "name": name, "agree": ["image_2", "image_0"]} for t, name in moments],
+        "lookalikes": {name: [] for name in lookalikes},
+        "views": list(views),
+    }
 
 
-def view(key, t, name, cam, label, why=None):
+def view(t, name, cam, label, why=None):
     box = MISSED if label == "box" else None
-    return {"key": key, "t": t, "name": name, "cam": cam, "label": label, "box": box, "why": why}
+    return {"t": t, "name": name, "cam": cam, "label": label, "box": box, "why": why, "p1": "box", "p2": "box"}
 
 
 def test_view_labels_add_boxes_and_absent_cameras_and_drop_flagged_pairs_and_swapped_robots():
-    multiview = [
-        row("lab/renav2_pnp/ep1", 1.0, "red ball"),
-        row("lab/renav2_pnp/ep1", 2.0, "red ball"),
-        row("lab/renav2_pnp/ep1", 1.0, "mug"),
-        row("lab/renav2_pnp/ep1", 2.0, "mug"),
-        row("robot7/renav2_pnp/ep2", 1.0, "red ball"),
-    ]
-    views = [
-        view("lab/renav2_pnp/ep1", 1.0, "red ball", "image_1", "box"),
-        view("lab/renav2_pnp/ep1", 2.0, "red ball", "image_1", "none"),
-        view("lab/renav2_pnp/ep1", 2.0, "mug", "image_1", None, "source label issue"),
-        view("robot7/renav2_pnp/ep9", 4.0, "towel", "image_1", None, "camera-swap robot"),
-    ]
-    lines, counts = inv.inventory(multiview, [REC, OTHER], views)
+    inventories = {
+        "renav2_pnp/ep1": recording(
+            [(1.0, "red ball"), (2.0, "red ball"), (1.0, "mug"), (2.0, "mug")],
+            [
+                view(1.0, "red ball", "image_1", "box"),
+                view(2.0, "red ball", "image_1", "none"),
+                view(2.0, "mug", "image_1", None, "source label issue"),
+            ],
+        ),
+        "robot7/renav2_pnp/ep2": recording(
+            [(1.0, "red ball")], [view(4.0, "towel", "image_1", None, "camera-swap robot")]
+        ),
+    }
+    lines, counts = inv.inventory([REC, OTHER], inventories)
     assert lines == [
         {
             "episode_index": 3,
@@ -56,8 +62,9 @@ def test_view_labels_add_boxes_and_absent_cameras_and_drop_flagged_pairs_and_swa
     assert counts == {"box": 1, "absent": 1, "dropped": 3}
 
 
-def test_without_view_labels_every_moment_keeps_its_agreeing_boxes_and_no_absent_camera():
-    lines, counts = inv.inventory([row("robot7/renav2_pnp/ep2", 1.0, "storage bin")], [REC, OTHER])
+def test_without_view_labels_a_moment_keeps_its_agreeing_boxes_and_no_absent_camera_unless_a_look_alike_is_in_view():
+    inventories = {"robot7/renav2_pnp/ep2": recording([(1.0, "storage bin"), (1.0, "red can")], lookalikes=["red can"])}
+    lines, counts = inv.inventory([REC, OTHER], inventories)
     assert lines == [
         {
             "episode_index": 4,
@@ -73,6 +80,18 @@ def test_without_view_labels_every_moment_keeps_its_agreeing_boxes_and_no_absent
         }
     ]
     assert counts == {"box": 0, "absent": 0, "dropped": 0}
+
+
+def test_a_recordings_inventory_is_read_from_its_label_folder_a_lab_one_under_lab(tmp_path):
+    for folder in ("lab/renav2_pnp_10:101", "raw/episode_1", "robot7/episode_2"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "inventory.json").write_text(f'{{"folder": "{folder}"}}')
+    keys = ["renav2_pnp_10:101", "raw/robot7/renav2_pnp/episode_1", "robot7/renav2_pnp/episode_2", "robot7/x/episode_3"]
+    assert inv.inventories(tmp_path, keys) == {
+        "renav2_pnp_10:101": {"folder": "lab/renav2_pnp_10:101"},
+        "raw/robot7/renav2_pnp/episode_1": {"folder": "raw/episode_1"},
+        "robot7/renav2_pnp/episode_2": {"folder": "robot7/episode_2"},
+    }
 
 
 def test_a_category_is_the_kind_of_object_a_name_ends_in_or_names():

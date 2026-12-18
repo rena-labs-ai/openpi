@@ -859,8 +859,8 @@ GROUNDING_BOX_DROPOUT = {"image_0": 0.15, "image_2": 0.15, "image_1": 0.05}
 # 88% of the robot frames, detect 5.4% and swap 2.1%, all of them detect frames: swap reaches at most 1.9% of all
 # samples even drawn alone, so detect is set for its 1% and swap takes the rest of the draw, 1.5%.
 GROUNDING_TASKS = {"overlay": 0.04, "swap": 0.78, "detect": 0.18}
-# The grounding tasks' inventory: the moments with rena-al's missing-view labels and category weights
-# (scripts/prepare_rena_inventory.py --views ... --out inventory_views.jsonl).
+# The grounding tasks' inventory: the moments with their missing-view labels and category weights
+# (scripts/prepare_rena_inventory.py --labels ... --out inventory_views.jsonl).
 GROUNDING_INVENTORY = "inventory_views.jsonl"
 # The grounding tasks' held-out frames, prompted from that inventory with every camera written
 # (scripts/prepare_dense_data.py tasks --inventory inventory_views.jsonl --out $HF_LEROBOT_HOME/vl/views).

@@ -9,8 +9,8 @@ def box(t, cam, name, b):
     return {"t": t, "cam": cam, "name": name, "box": b}
 
 
-def row(t, name, agree, *, lookalike=False):
-    return {"key": KEY, "t": t, "name": name, "agree": agree, "lookalike": lookalike}
+def moment(t, name, agree):
+    return {"t": t, "name": name, "agree": agree}
 
 
 def test_a_moment_targets_its_box_its_absent_camera_as_none_and_its_unlabelled_camera_out_of_the_loss():
@@ -44,30 +44,21 @@ def test_a_camera_whose_box_the_others_do_not_agree_with_is_left_unknown_and_a_m
         box(0.0, "image_1", "towel", WRIST),
         box(0.0, "image_0", "plate", RIGHT),
     ]
-    multiview = {
-        (KEY, r["t"], r["name"]): r
-        for r in (
-            row(0.0, "mug", ["image_0", "image_2"]),
-            row(2.0, "mug", []),
-            row(4.0, "mug", ["image_0", "image_2"]),
-            row(0.0, "cup", ["image_0", "image_2"], lookalike=True),
-        )
+    recording = {
+        "boxes": boxes,
+        "moments": [
+            moment(0.0, "mug", ["image_0", "image_2"]),
+            moment(2.0, "mug", []),
+            moment(4.0, "mug", ["image_0", "image_2"]),
+            moment(0.0, "cup", ["image_0", "image_2"]),
+        ],
+        "lookalikes": {"cup": []},
+        "views": [
+            {"t": 4.0, "name": "mug", "cam": "image_1", "label": "none", "box": None, "why": None},
+            {"t": 0.0, "name": "plate", "cam": "image_1", "label": None, "box": None, "why": "source label issue"},
+        ],
     }
-    labels = ViewLabels(
-        [
-            {"key": KEY, "t": 4.0, "name": "mug", "cam": "image_1", "label": "none", "box": None, "why": None},
-            {
-                "key": KEY,
-                "t": 0.0,
-                "name": "plate",
-                "cam": "image_1",
-                "label": None,
-                "box": None,
-                "why": "source label issue",
-            },
-        ]
-    )
-    moments, counts = dense.rena_moments(KEY, boxes, multiview, labels)
+    moments, counts = dense.rena_moments(KEY, recording, ViewLabels({KEY: recording}))
     assert moments == [
         {"t": 0.0, "name": "mug", "boxes": {"image_0": RIGHT, "image_2": LEFT}, "absent": []},
         {"t": 0.0, "name": "towel", "boxes": {"image_1": WRIST}, "absent": []},
