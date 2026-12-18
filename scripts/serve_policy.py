@@ -208,6 +208,13 @@ def warm(policy: _policy.Policy, model_id: str, train_config) -> None:
 MIN_BOX_AREA = 0.002
 # Gemini's saved answers are deleted this long after they were written: each trial keeps about 2 MB.
 BOXES_KEPT_DAYS = 14
+SERVE_PROMPT = pointing.PROMPT.replace(
+    "In each image, point to {what}.",
+    "In each image, point to {what}. The arm can only reach things on the floor close in front of the robot, so if\n"
+    "several things could be {what}, point to the one nearest the robot. Point to the same object in every\n"
+    "image that shows it.",
+)
+assert SERVE_PROMPT != pointing.PROMPT
 
 
 def box_area(box: list[float]) -> float:
@@ -233,7 +240,7 @@ def ask_frames_by_camera(frames: dict, command: str, what: str) -> tuple[dict, d
     gem = pointing.Gemini(pointing.MODEL)
     reply = gem.ask(
         parts,
-        pointing.PROMPT.format(command=command, what=what) + by_camera,
+        SERVE_PROMPT.format(command=command, what=what) + by_camera,
         schema,
         timeout=300,
         config={"thinkingConfig": {"thinkingBudget": 0}},
