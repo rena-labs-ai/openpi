@@ -1,16 +1,17 @@
 """Vision-language "detect <name>" sets (training.vl_data) from rena-al's dense inventory boxes (argus_track/dense: names
 from each episode's inventory boxed by two agreeing detectors at 0.5 fps on every camera, and the moments a name is
-matched across cameras), and held-out sets of the robot frames' grounding tasks. Frames are decoded from the videos
-argus_track/dense_items.jsonl names, at the frame the detectors saw, and saved with their longest side at most
---max-side pixels. Every sample gives its "name" and "boxes", so training can ask it as an overlay (vl_data.overlay).
+matched across cameras; rena_mv reads the same from the label store's inventory.json files), and held-out sets of
+the robot frames' grounding tasks. Frames are decoded from the videos argus_track/dense_items.jsonl names, at the
+frame the detectors saw, and saved with their longest side at most --max-side pixels. Every sample gives its "name"
+and "boxes", so training can ask it as an overlay (vl_data.overlay).
 
     # our episodes' boxes, one image each, on rena_split's train part only
     uv run scripts/prepare_dense_data.py rena --dense DENSE --items ITEMS --videos AUTOLABEL_DATA \
         --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v4 --out $HF_LEROBOT_HOME/vl/dense_rena
-    # our episodes' boxes, every camera a sample's image in its slot, as the robot frames' grounding tasks show them
-    uv run scripts/prepare_dense_data.py rena_mv --dense DENSE --items ITEMS --videos AUTOLABEL_DATA \
-        --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v4 --views MISSING_VIEW/full/labels.jsonl \
-        --out $HF_LEROBOT_HOME/vl/dense_rena_mv
+    # our episodes' boxes from the label store's inventory.json files, every camera a sample's image in its slot, as
+    # the robot frames' grounding tasks show them
+    uv run scripts/prepare_dense_data.py rena_mv --labels LABELS --items ITEMS --videos AUTOLABEL_DATA \
+        --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v6 --out $HF_LEROBOT_HOME/vl/dense_rena_mv
     # a Pantheon set's boxes, one image each (the one-camera human sets)
     uv run scripts/prepare_dense_data.py single --set openaoe --dense DENSE --items ITEMS --videos ~/vl-data \
         --out $HF_LEROBOT_HOME/vl/dense_openaoe
@@ -26,6 +27,7 @@ so the dense and the subtask sets hold out the same episodes.
 """
 
 import collections
+from collections.abc import Container, Iterable
 from concurrent.futures import ProcessPoolExecutor
 import json
 import pathlib
@@ -40,8 +42,12 @@ import numpy as np
 from PIL import Image
 from prepare_argus_data import camera_slots
 from prepare_argus_data import up_one
-from prepare_rena_inventory import ViewLabels
-from prepare_rena_inventory import source_key
+from prepare_rena_inventory import CAMERA_SWAP_ROBOTS
+from prepare_rena_inventory import by_recording
+from prepare_rena_inventory import inventories
+from prepare_rena_inventory import moments as boxed_moments
+from prepare_rena_inventory import recording
+from prepare_rena_inventory import robot
 import tqdm
 import tyro
 
@@ -159,33 +165,29 @@ def multiview_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list
     return samples
 
 
-def rena_moments(
-    key: str, boxes: list[dict], multiview: dict[tuple[str, float, str], dict], labels: ViewLabels
-) -> tuple[list[dict], dict[str, int]]:
-    """Each (t, name) the detectors boxed in the episode, as {"t", "name", "boxes": {camera: box}, "absent": [camera]}:
-    a name boxed on one camera keeps its box, one boxed on several only those the cameras agree on with no look-alike
-    in the episode (argus_track/dense/multiview/final), the others left unknown, as a box that may be of another copy
-    costs more than one left out; then the labels' boxes and absent cameras (ViewLabels). A moment the labels drop or
-    that keeps no box is left out. Also how many of the kept moments' boxed cameras were left unknown ("doubtful"), and
-    how many moments were left out."""
-    by_moment = collections.defaultdict(dict)
-    for b in boxes:
-        by_moment[(b["t"], b["name"])][b["cam"]] = b["box"]
+def rena_moments(key: str, inv: dict) -> tuple[list[dict], dict[str, int]]:
+    """Each (t, name) the detectors boxed in the recording's inventory, as {"t", "name", "boxes": {camera: box},
+    "absent": [camera]}: a name boxed on one camera keeps its box, one boxed on several only those the cameras agree on
+    with no look-alike in the recording, the others left unknown, as a box that may be of another copy costs more than
+    one left out; then the views' boxes and absent cameras (prepare_rena_inventory.moments). A moment the views flag,
+    of a robot in CAMERA_SWAP_ROBOTS, or that keeps no box is left out. Also how many of the kept moments' boxed
+    cameras were left unknown ("doubtful"), and how many moments were left out."""
     counts = dict.fromkeys(("doubtful", "dropped", "no box"), 0)
     moments = []
-    for (t, name), found in sorted(by_moment.items()):
-        if labels.dropped(key, name):
+    for (t, name), m in sorted(boxed_moments(inv).items()):
+        if not askable(name):
+            continue
+        if m["wrong"] or robot(key) in CAMERA_SWAP_ROBOTS:
             counts["dropped"] += 1
             continue
-        row = multiview.get((key, t, name))
-        agree = () if row is None or row["lookalike"] else row["agree"]
-        trusted = found if len(found) == 1 else {cam: found[cam] for cam in agree}
-        kept, absent = labels.join(key, t, name, trusted)
+        found = m["found"]
+        trusted = found if len(found) == 1 else {cam: found[cam] for cam in m["agree"]}
+        kept = trusted | m["added"]
         if not kept:
             counts["no box"] += 1
             continue
-        counts["doubtful"] += len(found.keys() - kept.keys() - set(absent))
-        moments.append({"t": t, "name": name, "boxes": kept, "absent": sorted(absent)})
+        counts["doubtful"] += len(found.keys() - kept.keys() - set(m["absent"]))
+        moments.append({"t": t, "name": name, "boxes": kept, "absent": sorted(m["absent"])})
     return moments, counts
 
 
@@ -269,6 +271,12 @@ def held_out(key: str) -> bool:
     return zlib.crc32(f"{key.split('/', 1)[1]}.json".encode()) % 20 == 0
 
 
+def joined(keys: Iterable[str], records: list[dict]) -> dict[str, dict]:
+    """Each rena-al key's dataset record, the one of its recording; by_recording leaves some records out."""
+    records = by_recording(records)
+    return {key: rec for key in keys if (rec := records.get(recording(key)))}
+
+
 def boxed(path: pathlib.Path) -> list[dict]:
     return [b for b in json.loads(path.read_text())["boxes"] if askable(b["name"])]
 
@@ -288,50 +296,63 @@ def rena(
 
     labels = dataset / "meta/autolabel.jsonl"
     train = config.rena_split(labels, config.TORONTO)["train"]
-    episode = {(r := json.loads(line))["source_key"]: r["episode_index"] for line in labels.read_text().splitlines()}
+    episodes = items_of(items, "rena", videos)
+    records = joined(episodes, [json.loads(line) for line in labels.read_text().splitlines()])
     (out / "images").mkdir(parents=True, exist_ok=True)
     jobs = [
         (key, vids, boxed(dense / "boxes/rena" / f"{stem(key)}.json"), out, max_side)
-        for key, vids in sorted(items_of(items, "rena", videos).items())
-        if episode.get(source_key(key)) in train and (dense / "boxes/rena" / f"{stem(key)}.json").exists()
+        for key, vids in sorted(episodes.items())
+        if key in records
+        and records[key]["episode_index"] in train
+        and (dense / "boxes/rena" / f"{stem(key)}.json").exists()
     ]
     write(out, [s for samples in run(single_job, jobs, workers) for s in samples])
 
 
+def rena_mv_moments(
+    labels: pathlib.Path, keys: Iterable[str], records: list[dict], train: Container[int]
+) -> tuple[dict[str, list[dict]], collections.Counter]:
+    """Each rena-al key's moments (rena_moments) from its record's inventory.json in the label store LABELS, for the
+    keys whose record is in rena_split's train part; and rena_moments' counts over them."""
+    records = joined(keys, records)
+    invs = inventories(labels, records.values())
+    counts = collections.Counter()
+    out = {}
+    for key, rec in sorted(records.items()):
+        if rec["episode_index"] not in train or rec["source_key"] not in invs:
+            continue
+        moments, c = rena_moments(rec["source_key"], invs[rec["source_key"]])
+        counts.update(c)
+        if moments:
+            out[key] = moments
+    return out, counts
+
+
 def rena_mv(
-    dense: pathlib.Path,
+    labels: pathlib.Path,
     items: pathlib.Path,
     videos: pathlib.Path,
     dataset: pathlib.Path,
-    views: pathlib.Path,
     out: pathlib.Path,
     max_side: int = 448,
     workers: int = 22,
 ) -> None:
-    """vl/dense_rena_mv: every boxed (t, name) of our episodes in rena_split's train part (no holdout, no Toronto),
-    every camera in its slot, answered as the robot frames' detect task answers (rena_moments)."""
+    """vl/dense_rena_mv: every boxed (t, name) of our episodes in rena_split's train part (no holdout, no Toronto), from
+    their recordings' inventory.json in the label store LABELS, every camera in its slot, answered as the robot frames'
+    detect task answers (rena_mv_moments)."""
     from openpi.training import config
 
     records = dataset / "meta/autolabel.jsonl"
     train = config.rena_split(records, config.TORONTO)["train"]
-    episode = {(r := json.loads(line))["source_key"]: r["episode_index"] for line in records.read_text().splitlines()}
-    rows = [json.loads(line) for line in (dense / "multiview/final/rena.jsonl").read_text().splitlines()]
-    multiview = {(r["key"], r["t"], r["name"]): r for r in rows}
-    labels = ViewLabels([json.loads(line) for line in views.read_text().splitlines() if line])
-    counts = collections.Counter()
-    jobs = []
-    for key, vids in sorted(items_of(items, "rena", videos).items()):
-        path = dense / "boxes/rena" / f"{stem(key)}.json"
-        if episode.get(source_key(key)) not in train or not path.exists():
-            continue
-        moments, c = rena_moments(key, boxed(path), multiview, labels)
-        counts.update(c)
-        if moments:
-            jobs.append((key, vids, moments, out, max_side))
+    episodes = items_of(items, "rena", videos)
+    moments, counts = rena_mv_moments(
+        labels, episodes, [json.loads(line) for line in records.read_text().splitlines()], train
+    )
     print(
         f"{counts['doubtful']} doubtful cameras left unknown; {counts['dropped']} moments dropped by the labels, "
         f"{counts['no box']} left with no box"
     )
+    jobs = [(key, episodes[key], ms, out, max_side) for key, ms in moments.items()]
     (out / "images").mkdir(parents=True, exist_ok=True)
     write(out, [s for samples in run(rena_mv_job, jobs, workers) for s in samples])
 
@@ -397,17 +418,19 @@ def tasks(
     seed: int = 0,
     max_side: int = 448,
     workers: int = 22,
-    inventory: str = "inventory.jsonl",
+    inventory: str | None = None,
 ) -> None:
     """vl/rena_{swap,overlay,mvdetect}_{toronto,holdout}: at most n frames each of our held-out and Toronto episodes,
     evenly spread over those (every `every`th frame of each episode) a grounding task fits, prompted by
     rena_policy.AutolabelPrompt with that task alone and a fixed seed, so their text is training's."""
     from openpi.training import config
 
+    inventory = inventory or config.GROUNDING_INVENTORY
     labels = dataset / "meta/autolabel.jsonl"
     records = [json.loads(line) for line in labels.read_text().splitlines()]
     split = config.rena_split(labels, config.TORONTO)
-    vids = {source_key(k): v for k, v in items_of(items, "rena", videos).items()}
+    episodes = items_of(items, "rena", videos)
+    vids = {rec["source_key"]: episodes[key] for key, rec in joined(episodes, records).items()}
     for task, set_name in TASK_SETS.items():
         prompter = rena_policy.AutolabelPrompt(
             str(labels),
