@@ -819,8 +819,8 @@ def _rena(
     )
 
 
-# pi05_rena_tor_cotrain's vision-language datasets: boxes, points on objects and on free space, our scenes' objects.
-COTRAIN_VL_DATASETS = ("vl/refcoco", "vl/robopoint_object", "vl/robopoint_region", "vl/rena_inventory")
+# pi05_rena_tor_cotrain's vision-language datasets: boxes, points on objects and on free space.
+COTRAIN_VL_DATASETS = ("vl/refcoco", "vl/robopoint_object", "vl/robopoint_region")
 # Each Argus set (scripts/prepare_argus_data.py) by the Vendi score of SigLIP embeddings of one frame per episode,
 # over 79 episodes each: the effective number of distinct scenes it shows (rena-al argus_scene_diversity.py).
 # The Argus sets filmed by several cameras: a scene camera and a wrist camera per arm, or a camera per gripper.
@@ -955,14 +955,14 @@ def _rena_argus(name: str, *, batch_size: int, inventory_boxes: bool = False, al
     held-out episodes' targets scored. With all_cameras, the sets filmed by several cameras show all of them per
     sample (vl/argus_<set>_allcams), as their targets describe both arms. With inventory_boxes, also
     vl/argus_inventory: the Argus frames' inventory boxes from two agreed detector pairs (Grounding DINO with OWLv2,
-    and with zero-shot YOLOE), weighted as rena_inventory, its held-out episodes' boxes scored as a detect set."""
+    and with zero-shot YOLOE), its held-out episodes' boxes scored as a detect set."""
     argus = [
         f"vl/argus_{d}_allcams" if all_cameras and d in ARGUS_MULTI_CAMERA else f"vl/argus_{d}"
         for d in ARGUS_SCENE_DIVERSITY
     ]
     vl_datasets = (*COTRAIN_VL_DATASETS, *argus)
     vl_weights = (
-        *(0.5 * w for w in (0.45, 0.24, 0.24, 0.07)),
+        *(0.5 * w for w in (0.45, 0.24, 0.24)),
         *(0.5 * v / sum(ARGUS_SCENE_DIVERSITY.values()) for v in ARGUS_SCENE_DIVERSITY.values()),
     )
     if inventory_boxes:
@@ -1251,11 +1251,9 @@ _CONFIGS = [
         repo_id="rena/rena_autolabel_v4_interp",
         site_holdout=TORONTO,
         targets="cotrain",
-        vl_datasets=("vl/refcoco", "vl/robopoint_object", "vl/robopoint_region", "vl/rena_inventory"),
+        vl_datasets=COTRAIN_VL_DATASETS,
         vl_share=0.1,
-        # boxes as rena's annotations give them, points on objects and on free space, and our own scenes' objects by
-        # argus's names (few, so about three passes over them)
-        vl_weights=(0.45, 0.24, 0.24, 0.07),
+        vl_weights=(0.45, 0.24, 0.24),
     ),
     # pi05_rena_tor_cotrain with half its VL share on Argus-annotated manipulation by other robots and people (TRI's
     # final phase mixes robot : VL : annotated human video 9 : 0.5 : 0.5), at batch 32 and 64; then with every camera
@@ -1315,9 +1313,9 @@ _CONFIGS = [
         repo_id="rena/rena_autolabel_v4_interp",
         site_holdout=TORONTO,
         targets="cotrain",
-        vl_datasets=("vl/refcoco", "vl/robopoint_object", "vl/robopoint_region", "vl/rena_inventory"),
+        vl_datasets=COTRAIN_VL_DATASETS,
         vl_share=0.1,
-        vl_weights=(0.45, 0.24, 0.24, 0.07),
+        vl_weights=(0.45, 0.24, 0.24),
         lora=True,
     ),
     #
