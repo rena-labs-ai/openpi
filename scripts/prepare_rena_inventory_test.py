@@ -1,20 +1,23 @@
+import json
+
 import pytest
 
 from . import prepare_rena_inventory as inv
 
-REC = {"source_key": "renav2_pnp/ep1", "episode_index": 3, "fps": 10, "n_frames": 100, "skills": []}
-OTHER = {"source_key": "robot7/renav2_pnp/ep2", "episode_index": 4, "fps": 10, "n_frames": 100, "skills": []}
+ROBOT, OTHER_ROBOT = "01M6KTM3T6H5BCSZN0REHHSSE5", "01KSTR88FNCZFXBG4CBBCV9T8P"
+REC = {"source_key": "renav2_pnp_10:112", "episode_index": 3, "fps": 10, "n_frames": 100, "skills": []}
+OTHER = {"source_key": f"{ROBOT}/renav2_pnp/ep2", "episode_index": 4, "fps": 10, "n_frames": 100, "skills": []}
 BOX, MISSED = [0.1, 0.1, 0.2, 0.2], [0.5, 0.5, 0.6, 0.6]
 
 
-def recording(moments, views=(), lookalikes=()):
+def stored(moments, lookalikes=()):
     return {
+        "argus_run": "run1",
         "boxes": [
             {"t": t, "cam": cam, "name": name, "box": BOX} for t, name in moments for cam in ("image_0", "image_2")
         ],
         "moments": [{"t": t, "name": name, "agree": ["image_2", "image_0"]} for t, name in moments],
         "lookalikes": {name: [] for name in lookalikes},
-        "views": list(views),
     }
 
 
@@ -25,17 +28,19 @@ def view(t, name, cam, label, why=None):
 
 def test_view_labels_add_boxes_and_absent_cameras_and_drop_flagged_pairs_and_swapped_robots():
     inventories = {
-        "renav2_pnp/ep1": recording(
+        REC["source_key"]: stored(
             [(1.0, "red ball"), (2.0, "red ball"), (1.0, "mug"), (2.0, "mug")],
-            [
+        )
+        | {
+            "views": [
                 view(1.0, "red ball", "image_1", "box"),
                 view(2.0, "red ball", "image_1", "none"),
                 view(2.0, "mug", "image_1", None, "source label issue"),
-            ],
-        ),
-        "robot7/renav2_pnp/ep2": recording(
-            [(1.0, "red ball")], [view(4.0, "towel", "image_1", None, "camera-swap robot")]
-        ),
+            ]
+        },
+        OTHER["source_key"]: stored([(1.0, "red ball")]) | {"views": []},
+        f"{ROBOT}/renav2_pnp/ep9": stored([]) | {"views": [view(4.0, "towel", "image_1", None, "camera-swap robot")]},
+        "renav2_pnp_10:113": stored([]) | {"views": [view(4.0, "towel", "image_1", None, "camera-swap robot")]},
     }
     lines, counts = inv.inventory([REC, OTHER], inventories)
     assert lines == [
@@ -62,9 +67,8 @@ def test_view_labels_add_boxes_and_absent_cameras_and_drop_flagged_pairs_and_swa
     assert counts == {"box": 1, "absent": 1, "dropped": 3}
 
 
-def test_without_view_labels_a_moment_keeps_its_agreeing_boxes_and_no_absent_camera_unless_a_look_alike_is_in_view():
-    inventories = {"robot7/renav2_pnp/ep2": recording([(1.0, "storage bin"), (1.0, "red can")], lookalikes=["red can"])}
-    lines, counts = inv.inventory([REC, OTHER], inventories)
+def test_without_view_labels_a_moment_keeps_its_agreeing_boxes_and_no_absent_camera():
+    lines, counts = inv.inventory([REC, OTHER], {OTHER["source_key"]: stored([(1.0, "storage bin")])})
     assert lines == [
         {
             "episode_index": 4,
@@ -82,15 +86,46 @@ def test_without_view_labels_a_moment_keeps_its_agreeing_boxes_and_no_absent_cam
     assert counts == {"box": 0, "absent": 0, "dropped": 0}
 
 
-def test_a_recordings_inventory_is_read_from_its_label_folder_a_lab_one_under_lab(tmp_path):
-    for folder in ("lab/renav2_pnp_10:101", "raw/episode_1", "robot7/episode_2"):
+def test_a_name_with_a_look_alike_in_the_recording_has_no_moment():
+    inventories = {OTHER["source_key"]: stored([(1.0, "red can"), (1.0, "mug")], lookalikes=["red can"])}
+    lines, _ = inv.inventory([REC, OTHER], inventories)
+    assert [m["name"] for line in lines for m in line["moments"]] == ["mug"]
+
+
+def test_the_robot_of_a_raw_recording_is_its_robot_and_a_lab_recording_has_none():
+    keys = [f"{ROBOT}/renav2_pnp/ep2", f"raw/{ROBOT}/renav2_pnp/ep3", "renav2_pnp_10:112", "lab/renav2_pnp_12:101"]
+    assert [inv.robot(key) for key in keys] == [ROBOT, ROBOT, None, None]
+
+
+def test_records_whose_source_key_starts_with_raw_or_lab_are_left_out():
+    records = [
+        {"source_key": f"{ROBOT}/renav2_pnp/ep2"},
+        {"source_key": "renav2_pnp_10:112"},
+        {"source_key": f"raw/{OTHER_ROBOT}/renav2_pnp/ep3"},
+        {"source_key": "lab/renav2_pnp_12:101"},
+    ]
+    assert inv.by_recording(records) == {
+        (ROBOT, "ep2"): {"source_key": f"{ROBOT}/renav2_pnp/ep2"},
+        ("lab", "renav2_pnp_10:112"): {"source_key": "renav2_pnp_10:112"},
+    }
+
+
+def test_a_records_inventory_is_read_from_its_label_folder_and_left_out_when_from_another_argus_run(tmp_path):
+    for folder, run in (("lab/renav2_pnp_10:112", "run1"), (f"{ROBOT}/ep2", "run1"), (f"{ROBOT}/ep3", "run0")):
         (tmp_path / folder).mkdir(parents=True)
-        (tmp_path / folder / "inventory.json").write_text(f'{{"folder": "{folder}"}}')
-    keys = ["renav2_pnp_10:101", "raw/robot7/renav2_pnp/episode_1", "robot7/renav2_pnp/episode_2", "robot7/x/episode_3"]
-    assert inv.inventories(tmp_path, keys) == {
-        "renav2_pnp_10:101": {"folder": "lab/renav2_pnp_10:101"},
-        "raw/robot7/renav2_pnp/episode_1": {"folder": "raw/episode_1"},
-        "robot7/renav2_pnp/episode_2": {"folder": "robot7/episode_2"},
+        (tmp_path / folder / "inventory.json").write_text(json.dumps({"folder": folder, "argus_run": run}))
+    records = [
+        {"source_key": key, "argus_run": "run1"}
+        for key in (
+            "renav2_pnp_10:112",
+            f"{ROBOT}/renav2_pnp/ep2",
+            f"{ROBOT}/renav2_pnp/ep3",
+            f"{ROBOT}/renav2_pnp/ep4",
+        )
+    ]
+    assert inv.inventories(tmp_path, records) == {
+        "renav2_pnp_10:112": {"folder": "lab/renav2_pnp_10:112", "argus_run": "run1"},
+        f"{ROBOT}/renav2_pnp/ep2": {"folder": f"{ROBOT}/ep2", "argus_run": "run1"},
     }
 
 
