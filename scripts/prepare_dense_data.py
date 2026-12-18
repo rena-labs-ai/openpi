@@ -418,13 +418,14 @@ def tasks(
     seed: int = 0,
     max_side: int = 448,
     workers: int = 22,
-    inventory: str = "inventory.jsonl",
+    inventory: str | None = None,
 ) -> None:
     """vl/rena_{swap,overlay,mvdetect}_{toronto,holdout}: at most n frames each of our held-out and Toronto episodes,
     evenly spread over those (every `every`th frame of each episode) a grounding task fits, prompted by
     rena_policy.AutolabelPrompt with that task alone and a fixed seed, so their text is training's."""
     from openpi.training import config
 
+    inventory = inventory or config.GROUNDING_INVENTORY
     labels = dataset / "meta/autolabel.jsonl"
     records = [json.loads(line) for line in labels.read_text().splitlines()]
     split = config.rena_split(labels, config.TORONTO)
