@@ -110,7 +110,9 @@ def test_records_whose_source_key_starts_with_raw_or_lab_are_left_out():
     }
 
 
-def test_a_records_inventory_is_read_from_its_label_folder_and_left_out_when_from_another_argus_run(tmp_path):
+def test_a_records_inventory_is_read_from_its_label_folder_left_out_when_from_another_argus_run_and_must_exist(
+    tmp_path,
+):
     for folder, run in (("lab/renav2_pnp_10:112", "run1"), (f"{ROBOT}/ep2", "run1"), (f"{ROBOT}/ep3", "run0")):
         (tmp_path / folder).mkdir(parents=True)
         (tmp_path / folder / "inventory.json").write_text(json.dumps({"folder": folder, "argus_run": run}))
@@ -127,6 +129,10 @@ def test_a_records_inventory_is_read_from_its_label_folder_and_left_out_when_fro
         "renav2_pnp_10:112": {"folder": "lab/renav2_pnp_10:112", "argus_run": "run1"},
         f"{ROBOT}/renav2_pnp/ep2": {"folder": f"{ROBOT}/ep2", "argus_run": "run1"},
     }
+    with pytest.raises(FileNotFoundError):
+        inv.inventories(tmp_path, [*records, {"source_key": f"{ROBOT}/renav2_pnp/ep4", "argus_run": "run1"}])
+    with pytest.raises(FileNotFoundError):
+        inv.inventories(tmp_path, records[2:])
 
 
 def test_a_category_is_the_kind_of_object_a_name_ends_in_or_names():

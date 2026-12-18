@@ -135,8 +135,8 @@ def by_recording(records: list[dict]) -> dict[tuple[str, str], dict]:
 
 
 def inventories(labels: pathlib.Path, records: Iterable[dict]) -> dict[str, dict]:
-    """Each record's inventory.json in the label store, by source_key. One missing, or made from another argus run than
-    the record's, is left out, and how many of each is printed."""
+    """Each record's inventory.json in the label store, by source_key. One made from another argus run than the
+    record's is left out, and how many is printed; a missing one, or none read, raises FileNotFoundError."""
     out, missing, stale = {}, 0, 0
     for rec in records:
         path = labels.joinpath(*recording(rec["source_key"]), "inventory.json")
@@ -146,7 +146,11 @@ def inventories(labels: pathlib.Path, records: Iterable[dict]) -> dict[str, dict
             stale += 1
         else:
             out[rec["source_key"]] = inv
-    print(f"{missing} records have no inventory.json in {labels}, {stale} one from another argus run: left out")
+    if missing:
+        raise FileNotFoundError(f"{missing} records have no inventory.json in {labels}")
+    if not out:
+        raise FileNotFoundError(f"no inventory.json in {labels} is from its record's argus run")
+    print(f"{stale} records have an inventory.json from another argus run: left out")
     return out
 
 
