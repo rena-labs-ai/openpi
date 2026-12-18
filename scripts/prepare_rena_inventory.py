@@ -121,6 +121,8 @@ def robot(key: str) -> str | None:
 
 
 V6_UNJOINED_FOLDERS = ("raw", "lab")
+# v6's missing-view review flagged this robot's camera names as swapped
+CAMERA_SWAP_ROBOTS = frozenset({"01M6KTM3T6H5BCSZN0REHHSSE5"})
 
 
 def by_recording(records: list[dict]) -> dict[tuple[str, str], dict]:
@@ -183,14 +185,6 @@ def moments(inv: dict) -> dict[tuple[float, str], dict]:
     return out
 
 
-def swapped_robots(inventories: dict[str, dict]) -> set[str]:
-    """The robots whose camera names are swapped: those of the recordings a view flags ("camera-swap robot")."""
-    flagged = (
-        key for key, inv in inventories.items() if any(v["why"] == "camera-swap robot" for v in inv.get("views", ()))
-    )
-    return {robot(key) for key in flagged} - {None}
-
-
 def graspable(name: str, rec: dict) -> bool:
     containers = {sk["container"].lower() for sk in rec["skills"] if sk.get("container")}
     return not NOT_GRASPABLE.search(name.lower()) and name.lower() not in containers
@@ -199,8 +193,7 @@ def graspable(name: str, rec: dict) -> bool:
 def inventory(records: list[dict], inventories: dict[str, dict]) -> tuple[list[dict], dict[str, int]]:
     """Each episode's moments that keep two or more agreeing cameras and no look-alike, in frame order, with the views'
     labels, from its record's inventory by source_key; and how many moments the views gave a box, gave an absent
-    camera, and dropped: those whose name they flag, and every moment of a robot whose camera names are swapped."""
-    swapped = swapped_robots(inventories)
+    camera, and dropped: those whose name they flag, and every moment of a robot in CAMERA_SWAP_ROBOTS."""
     counts = dict.fromkeys(("box", "absent", "dropped"), 0)
     by_episode = collections.defaultdict(list)
     for rec in records:
@@ -214,7 +207,7 @@ def inventory(records: list[dict], inventories: dict[str, dict]) -> tuple[list[d
             frame = round(t * rec["fps"])
             if frame >= rec["n_frames"]:
                 continue
-            if m["wrong"] or robot(key) in swapped:
+            if m["wrong"] or robot(key) in CAMERA_SWAP_ROBOTS:
                 counts["dropped"] += 1
                 continue
             boxes = {cam: m["found"][cam] for cam in m["agree"]} | m["added"]

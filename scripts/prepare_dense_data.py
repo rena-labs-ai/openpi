@@ -42,12 +42,12 @@ import numpy as np
 from PIL import Image
 from prepare_argus_data import camera_slots
 from prepare_argus_data import up_one
+from prepare_rena_inventory import CAMERA_SWAP_ROBOTS
 from prepare_rena_inventory import by_recording
 from prepare_rena_inventory import inventories
 from prepare_rena_inventory import moments as boxed_moments
 from prepare_rena_inventory import recording
 from prepare_rena_inventory import robot
-from prepare_rena_inventory import swapped_robots
 import tqdm
 import tyro
 
@@ -165,19 +165,19 @@ def multiview_job(args: tuple[str, dict, list[dict], pathlib.Path, int]) -> list
     return samples
 
 
-def rena_moments(key: str, inv: dict, swapped: set[str]) -> tuple[list[dict], dict[str, int]]:
+def rena_moments(key: str, inv: dict) -> tuple[list[dict], dict[str, int]]:
     """Each (t, name) the detectors boxed in the recording's inventory, as {"t", "name", "boxes": {camera: box},
     "absent": [camera]}: a name boxed on one camera keeps its box, one boxed on several only those the cameras agree on
     with no look-alike in the recording, the others left unknown, as a box that may be of another copy costs more than
     one left out; then the views' boxes and absent cameras (prepare_rena_inventory.moments). A moment the views flag,
-    of a robot in swapped, or that keeps no box is left out. Also how many of the kept moments' boxed cameras were left
-    unknown ("doubtful"), and how many moments were left out."""
+    of a robot in CAMERA_SWAP_ROBOTS, or that keeps no box is left out. Also how many of the kept moments' boxed
+    cameras were left unknown ("doubtful"), and how many moments were left out."""
     counts = dict.fromkeys(("doubtful", "dropped", "no box"), 0)
     moments = []
     for (t, name), m in sorted(boxed_moments(inv).items()):
         if not askable(name):
             continue
-        if m["wrong"] or robot(key) in swapped:
+        if m["wrong"] or robot(key) in CAMERA_SWAP_ROBOTS:
             counts["dropped"] += 1
             continue
         found = m["found"]
@@ -316,13 +316,12 @@ def rena_mv_moments(
     keys whose record is in rena_split's train part; and rena_moments' counts over them."""
     records = joined(keys, records)
     invs = inventories(labels, records.values())
-    swapped = swapped_robots(invs)
     counts = collections.Counter()
     out = {}
     for key, rec in sorted(records.items()):
         if rec["episode_index"] not in train or rec["source_key"] not in invs:
             continue
-        moments, c = rena_moments(rec["source_key"], invs[rec["source_key"]], swapped)
+        moments, c = rena_moments(rec["source_key"], invs[rec["source_key"]])
         counts.update(c)
         if moments:
             out[key] = moments

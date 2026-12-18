@@ -4,7 +4,7 @@ import pytest
 
 from . import prepare_rena_inventory as inv
 
-ROBOT, OTHER_ROBOT = "01M6KTM3T6H5BCSZN0REHHSSE5", "01KSTR88FNCZFXBG4CBBCV9T8P"
+ROBOT, OTHER_ROBOT = "01ROBOTAAAAAAAAAAAAAAAAAAA", "01KSTR88FNCZFXBG4CBBCV9T8P"
 REC = {"source_key": "renav2_pnp_10:112", "episode_index": 3, "fps": 10, "n_frames": 100, "skills": []}
 OTHER = {"source_key": f"{ROBOT}/renav2_pnp/ep2", "episode_index": 4, "fps": 10, "n_frames": 100, "skills": []}
 BOX, MISSED = [0.1, 0.1, 0.2, 0.2], [0.5, 0.5, 0.6, 0.6]
@@ -27,6 +27,8 @@ def view(t, name, cam, label, why=None):
 
 
 def test_view_labels_add_boxes_and_absent_cameras_and_drop_flagged_pairs_and_swapped_robots():
+    (swap_robot,) = inv.CAMERA_SWAP_ROBOTS
+    swapped = OTHER | {"source_key": f"{swap_robot}/renav2_pnp/ep2"}
     inventories = {
         REC["source_key"]: stored(
             [(1.0, "red ball"), (2.0, "red ball"), (1.0, "mug"), (2.0, "mug")],
@@ -38,11 +40,9 @@ def test_view_labels_add_boxes_and_absent_cameras_and_drop_flagged_pairs_and_swa
                 view(2.0, "mug", "image_1", None, "source label issue"),
             ]
         },
-        OTHER["source_key"]: stored([(1.0, "red ball")]) | {"views": []},
-        f"{ROBOT}/renav2_pnp/ep9": stored([]) | {"views": [view(4.0, "towel", "image_1", None, "camera-swap robot")]},
-        "renav2_pnp_10:113": stored([]) | {"views": [view(4.0, "towel", "image_1", None, "camera-swap robot")]},
+        swapped["source_key"]: stored([(1.0, "red ball")]) | {"views": []},
     }
-    lines, counts = inv.inventory([REC, OTHER], inventories)
+    lines, counts = inv.inventory([REC, swapped], inventories)
     assert lines == [
         {
             "episode_index": 3,
@@ -122,7 +122,6 @@ def test_a_records_inventory_is_read_from_its_label_folder_left_out_when_from_an
             "renav2_pnp_10:112",
             f"{ROBOT}/renav2_pnp/ep2",
             f"{ROBOT}/renav2_pnp/ep3",
-            f"{ROBOT}/renav2_pnp/ep4",
         )
     ]
     assert inv.inventories(tmp_path, records) == {

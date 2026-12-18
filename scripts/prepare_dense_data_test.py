@@ -2,7 +2,7 @@ import json
 
 from . import prepare_dense_data as dense
 
-ROBOT = "01M6KTM3T6H5BCSZN0REHHSSE5"
+ROBOT = "01ROBOTAAAAAAAAAAAAAAAAAAA"
 KEY = f"{ROBOT}/renav2_pnp/ep1"
 RIGHT, LEFT, WRIST = [0.25, 0.5, 0.5, 0.75], [0.0, 0.5, 0.5, 1.0], [0.5, 0.0, 1.0, 0.5]
 
@@ -60,7 +60,7 @@ def test_a_camera_whose_box_the_others_do_not_agree_with_is_left_unknown_and_a_m
             {"t": 0.0, "name": "plate", "cam": "image_1", "label": None, "box": None, "why": "source label issue"},
         ],
     }
-    moments, counts = dense.rena_moments(KEY, inventory, set())
+    moments, counts = dense.rena_moments(KEY, inventory)
     assert moments == [
         {"t": 0.0, "name": "mug", "boxes": {"image_0": RIGHT, "image_2": LEFT}, "absent": []},
         {"t": 0.0, "name": "towel", "boxes": {"image_1": WRIST}, "absent": []},
