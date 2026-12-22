@@ -124,8 +124,6 @@ class Observation(Generic[ArrayT]):
     target_loss_mask: at.Bool[ArrayT, "*b t"] | None = None
     # False for a sample without actions to learn (vision-language data): no flow loss; None for all True.
     action_loss_mask: at.Bool[ArrayT, "*b"] | None = None
-    # False for a sample without a stage to learn; None for action_loss_mask's samples.
-    stage_loss_mask: at.Bool[ArrayT, "*b"] | None = None
 
     @classmethod
     def from_dict(cls, data: at.PyTree[ArrayT]) -> "Observation[ArrayT]":
@@ -152,7 +150,6 @@ class Observation(Generic[ArrayT]):
             target_mask=data.get("target_mask"),
             target_loss_mask=data.get("target_loss_mask"),
             action_loss_mask=data.get("action_loss_mask"),
-            stage_loss_mask=data.get("stage_loss_mask"),
         )
 
     def to_dict(self) -> at.PyTree[ArrayT]:

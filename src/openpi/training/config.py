@@ -390,8 +390,6 @@ class LeRobotRenaDataConfig(DataConfigFactory):
 
     # Share of training frames whose prompt leaves the state out.
     state_dropout: float = 0.0
-    # Deployments (autolabel.jsonl's dataset) held out whole, as the site split: an office the model never trains in.
-    site_holdout: tuple[str, ...] = ()
     vl_datasets: Sequence[str] = ()
     vl_share: float = 0.0
     vl_weights: Sequence[float] = ()
@@ -402,9 +400,6 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # The share of the vision-language datasets' samples that name and box their object asked as overlays
     # (vl_data.overlay).
     vl_overlay: float = 0.0
-    # The share of a pick-and-place recording's frames holding its object that are prompted with the pick skill and
-    # train the stage head alone (rena_policy.AutolabelPrompt.pick_when_holding).
-    pick_when_holding: float = 0.0
     # How long after pick done a pick-and-place recording's pick prompt runs, its action chunks held from there
     # (rena_policy.AutolabelPrompt.pick_tail_s).
     pick_tail_s: float = 0.0
@@ -425,7 +420,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
         labels = self.dataset_dir / "meta/autolabel.jsonl"
         # A serving host builds this config without the dataset; training without the labels fails at its first prompt.
-        split = rena_split(labels, self.site_holdout) if labels.exists() else None
+        split = rena_split(labels) if labels.exists() else None
         episodes = None if split is None else split["train"]
         targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
         repack_transform = _transforms.Group(
@@ -451,7 +446,6 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     state_in_prompt=model_config.discrete_state_input,
                     tasks=self.tasks if targets else {},
                     inventory=self.inventory,
-                    pick_when_holding=self.pick_when_holding,
                     prompt_mix=self.prompt_mix,
                     box_dropout=self.box_dropout,
                     pick_tail_s=self.pick_tail_s,
@@ -489,17 +483,13 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         )
 
 
-def rena_split(labels_path: pathlib.Path | str, site: Sequence[str] = ()) -> dict[str, set[int]]:
-    """rena-autolabel's episodes split by recording: the site's deployments whole, then about one in twenty of the rest
-    held out, chosen by a hash of the recording's source key, so a recording stays on its side when the dataset is
-    rewritten with others."""
-    split = {"train": set(), "holdout": set(), "site": set()}
+def rena_split(labels_path: pathlib.Path | str) -> dict[str, set[int]]:
+    """rena-autolabel's episodes split by recording: about one in twenty held out, chosen by a hash of the recording's
+    source key, so a recording stays on its side when the dataset is rewritten with others."""
+    split = {"train": set(), "holdout": set()}
     for line in pathlib.Path(labels_path).read_text().splitlines():
         rec = json.loads(line)
-        if rec["dataset"] in site:
-            part = "site"
-        else:
-            part = "holdout" if zlib.crc32(rec["source_key"].encode()) % 20 == 0 else "train"
+        part = "holdout" if zlib.crc32(rec["source_key"].encode()) % 20 == 0 else "train"
         split[part].add(rec["episode_index"])
     return split
 

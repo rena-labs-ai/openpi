@@ -172,8 +172,7 @@ def train_step(
             return jnp.mean(chunked_loss), {}
         aux |= {"flow_loss": flow}
         if config.stage_loss_weight:
-            stages = acts if observation.stage_loss_mask is None else observation.stage_loss_mask
-            ce, acc = _pi0.stage_ce_and_acc(stage_logits, observation.task_stage, stages)
+            ce, acc = _pi0.stage_ce_and_acc(stage_logits, observation.task_stage, acts)
             aux |= {"stage_loss": ce, "stage_acc": acc}
             loss += config.stage_loss_weight * ce
         return loss, aux

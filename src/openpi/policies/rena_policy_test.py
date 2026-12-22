@@ -606,24 +606,11 @@ def test_tasks_that_cannot_be_built_are_refused():
         rena_policy.AutolabelPrompt("x", tasks={"detect": 0.1})
 
 
-def test_frames_holding_the_object_can_be_prompted_to_pick_and_then_train_only_the_stage(tmp_path):
-    pytest.importorskip("autolabel_prompts")
-    labels = _held_labels(tmp_path)
-    prompter = rena_policy.AutolabelPrompt(str(labels), annotate=True, pick_when_holding=1.0, seed=0)
-    out = {f: prompter({"episode_index": 3, "frame_index": f, "prompt": "task"}) for f in (30, 70, 95, 120)}
-    assert not out[30].get("stage_only")
-    assert not out[120].get("stage_only")
-    for f in (70, 95):
-        assert out[f]["stage_only"]
-        assert out[f]["prompt"] in {"pick white plush lamb toy", "pick plush toy"}
-        assert out[f]["annotation"] == ""
-
+def test_grounding_task_frames_train_no_actions():
     inputs = rena_policy.RenaInputs()
     example = rena_policy.make_rena_example() | {"actions": np.zeros((4, 7), np.float32)}
-    held, asked = inputs(example | {"stage_only": True}), inputs(example | {"language_only": True})
-    assert (bool(held["action_loss_mask"]), bool(held["stage_loss_mask"])) == (False, True)
-    assert (bool(asked["action_loss_mask"]), bool(asked["stage_loss_mask"])) == (False, False)
-    assert (bool(inputs(example)["action_loss_mask"]), bool(inputs(example)["stage_loss_mask"])) == (True, True)
+    assert not inputs(example | {"language_only": True})["action_loss_mask"]
+    assert inputs(example)["action_loss_mask"]
 
 
 def test_the_pick_tail_prompts_pick_a_second_past_pick_done_and_holds_pick_chunks_there_as_production_cuts_them(

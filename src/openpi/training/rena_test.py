@@ -60,22 +60,6 @@ def test_rena_split_holds_out_about_one_in_twenty_recordings_by_source_key(tmp_p
     assert {i - 5000 for i in _config.rena_split(labels)["holdout"]} == split["holdout"]
 
 
-def test_rena_split_holds_a_site_out_whole_and_leaves_the_rest_as_it_was(tmp_path):
-    labels = tmp_path / "autolabel.jsonl"
-    labels.write_text(
-        "\n".join(
-            json.dumps({"episode_index": i, "source_key": f"robot/task/ep_{i}", "dataset": f"deployment/{i % 3}"})
-            for i in range(600)
-        )
-    )
-    plain = _config.rena_split(labels)
-    split = _config.rena_split(labels, ("deployment/0",))
-    assert split["site"] == {i for i in range(600) if i % 3 == 0}
-    assert split["train"] == plain["train"] - split["site"]
-    assert split["holdout"] == plain["holdout"] - split["site"]
-    assert not plain["site"]
-
-
 def test_a_masked_out_grounded_image_changes_no_flow_loss():
     config = _pi0_config.Pi0Config(pi05=True, paligemma_variant="dummy", action_expert_variant="dummy", dtype="float32")
     model = config.create(jax.random.key(0))

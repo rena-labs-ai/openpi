@@ -130,7 +130,6 @@ class VLInputs(transforms.DataTransformFn):
             "actions": np.zeros((self.action_horizon, self.action_dim), np.float32),
             "task_stage": np.int32(0),
             "action_loss_mask": np.False_,
-            "stage_loss_mask": np.False_,
             "drop_state": True,
             "prompt": data["prompt"],
             "annotation": data["annotation"],

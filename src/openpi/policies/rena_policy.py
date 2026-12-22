@@ -139,10 +139,9 @@ class RenaInputs(transforms.DataTransformFn):
         }
         if "actions" in data:
             inputs["actions"] = np.asarray(data["actions"], dtype=np.float32)
-            # AutolabelPrompt's stage-only frames train the stage head alone, its grounding tasks the language target
-            # alone: neither prompt is the task these actions carry out
-            inputs["action_loss_mask"] = np.bool_(not (data.get("stage_only") or data.get("language_only")))
-            inputs["stage_loss_mask"] = np.bool_(not data.get("language_only"))
+            # AutolabelPrompt's grounding tasks train the language target alone: their prompt is not the task these
+            # actions carry out
+            inputs["action_loss_mask"] = np.bool_(not data.get("language_only"))
         if "task_stage" in data:
             inputs["task_stage"] = np.asarray(data["task_stage"], dtype=np.int32)
         for key in ("prompt", "drop_state", "annotation"):
@@ -249,11 +248,8 @@ class AutolabelPrompt(transforms.DataTransformFn):
     annotate: bool = False
     state_in_prompt: bool = False
     # Each grounding task's (TASKS) chance on a frame it fits, swap's and detect's scaled by the frame's category weight
-    # (_task); a frame no task is drawn for, or a stage-only one, keeps its prompt. Needs annotate.
+    # (_task); a frame no task is drawn for keeps its prompt. Needs annotate.
     tasks: Mapping[str, float] = dataclasses.field(default_factory=dict)
-    # Of the frames a pick-and-place recording holds its object on (pick done, place not), the share prompted with the
-    # pick skill, as a robot asked to pick is until it stops, that train the stage head alone: picked_placing.
-    pick_when_holding: float = 0.0
     # The shares of task, skill and box prompts and how they name the target; autolabel_prompts.Mix() when None.
     prompt_mix: "Mix | None" = None
     # Each camera's chance of having its box left out of a box prompt, as a grounder misses the target on some
@@ -335,9 +331,7 @@ class AutolabelPrompt(transforms.DataTransformFn):
         # drawn after the prompt's, the annotation's and the state's, so those stay as they were
         if pick_tail is not None and "actions" in data and _picking(commanded, frame, text):
             data["actions"] = _held_after(data["actions"], frame - self.action_lookback, pick_tail.stop - 1)
-        if rec is not None and self.pick_when_holding and rng.random() < self.pick_when_holding:
-            data |= self._picking_while_holding(rec, frame, rng)
-        if rec is not None and self.tasks and not data.get("stage_only"):
+        if rec is not None and self.tasks:
             data |= self._task(rec, frame, rng)
         return data
 
@@ -375,26 +369,6 @@ class AutolabelPrompt(transforms.DataTransformFn):
                 return built[name] | {"language_only": True, "drop_state": True}
             draw -= chance
         return {}
-
-    def _picking_while_holding(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
-        """The pick skill's prompt on a frame its recording holds the object on, with the boxes a robot asked to pick
-        is shown (the object where it lay) as often as box prompts carry them; {} elsewhere."""
-        from autolabel_prompts import CAMS
-        from autolabel_prompts import boxes_at
-        from autolabel_prompts import class_names
-        from autolabel_prompts import skill_text
-
-        by = {sk["name"]: sk for sk in rec["skills"]}
-        pick, place = by.get("pick"), by.get("place")
-        if pick is None or place is None or not pick["done"] <= frame < place["done"]:
-            return {}
-        names = class_names(rec) if rng.random() < self.mix.class_names else None
-        text = skill_text(pick, names=names)
-        labels = boxes_at(pick, pick["start"], "deploy") if rng.random() < self.mix.boxes else {}
-        boxes = self._dropped({c: b["box"] for _, c in CAMS if (b := labels.get(c))}, rng)
-        return {"stage_only": True, "prompt": text, "target_boxes": boxes} | (
-            {"annotation": ""} if self.annotate else {}
-        )
 
 
 def _held_after(actions: np.ndarray, first: int, last: int) -> np.ndarray:
