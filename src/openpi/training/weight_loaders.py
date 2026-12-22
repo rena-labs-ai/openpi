@@ -14,9 +14,10 @@ import openpi.shared.download as download
 logger = logging.getLogger(__name__)
 
 
-# PaliGemma pt-224. Google's bucket no longer serves it anonymously, so a machine without it in its openpi cache needs the
-# same file from Hugging Face (google/paligemma-3b-pt-224, paligemma-3b-pt-224.npz) copied to its cached path.
-PALIGEMMA_PARAMS = "gs://vertex-model-garden-paligemma-us/paligemma/pt_224.npz"
+# PaliGemma pt-224's <loc>/<seg> embedding rows, float32: pt_224.npz's params/llm/embedder/input_embedding from
+# tokenizer.LOC_TOKENS_START on, read from the openpi cache.
+PALIGEMMA_LOC_ROWS = "paligemma_pt_224_loc_rows.npy"
+PALIGEMMA_LOC_ROWS_URL = "s3://rena-training-data/training/pretrained/paligemma_pt_224_loc_rows.npy"
 
 
 @runtime_checkable
@@ -61,18 +62,10 @@ class CheckpointWeightLoader(WeightLoader):
         loaded_params = _model.restore_params(download.maybe_download(self.params_path), restore_type=np.ndarray)
         if self.paligemma_locs:
             embedder = loaded_params["PaliGemma"]["llm"]["embedder"]
-            try:
-                path = download.maybe_download(PALIGEMMA_PARAMS, gs={"token": "anon"})
-            except Exception as e:
-                raise RuntimeError(
-                    f"{PALIGEMMA_PARAMS} is not in the openpi cache and its bucket refuses anonymous downloads: copy "
-                    "paligemma-3b-pt-224.npz from Hugging Face (google/paligemma-3b-pt-224) to "
-                    f"{download.get_cache_dir() / 'vertex-model-garden-paligemma-us/paligemma/pt_224.npz'}"
-                ) from e
-            with path.open("rb") as f:
-                rows = np.load(f, allow_pickle=False)["params/llm/embedder/input_embedding"][
-                    _tokenizer.LOC_TOKENS_START :
-                ]
+            path = download.get_cache_dir() / PALIGEMMA_LOC_ROWS
+            if not path.exists():
+                raise FileNotFoundError(f"{path} is missing: copy {PALIGEMMA_LOC_ROWS_URL} there")
+            rows = np.load(path, allow_pickle=False)
             table = embedder["input_embedding"]
             embedder["input_embedding"] = np.concatenate(
                 [table[: _tokenizer.LOC_TOKENS_START], rows.astype(table.dtype)]
@@ -90,7 +83,9 @@ class PaliGemmaWeightLoader(WeightLoader):
     """
 
     def load(self, params: at.Params) -> at.Params:
-        path = download.maybe_download(PALIGEMMA_PARAMS, gs={"token": "anon"})
+        path = download.maybe_download(
+            "gs://vertex-model-garden-paligemma-us/paligemma/pt_224.npz", gs={"token": "anon"}
+        )
         with path.open("rb") as f:
             flat_params = dict(np.load(f, allow_pickle=False))
         loaded_params = {"PaliGemma": flax.traverse_util.unflatten_dict(flat_params, sep="/")["params"]}
