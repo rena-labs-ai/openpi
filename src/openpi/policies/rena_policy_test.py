@@ -339,8 +339,12 @@ def test_annotation_names_the_object_as_the_instruction_does_about_half_the_time
     rec = _labels() | {"argus": {"matches_given": True, "issues": []}}
     labels = tmp_path / "autolabel.jsonl"
     labels.write_text(json.dumps(rec) + "\n")
-    prompter = rena_policy.AutolabelPrompt(str(labels), annotate=True)
-    outs = [prompter({"episode_index": 3, "frame_index": 30, "prompt": "task"}) for _ in range(400)]
+    outs = [
+        rena_policy.AutolabelPrompt(str(labels), annotate=True, seed=seed)(
+            {"episode_index": 3, "frame_index": 30, "prompt": "task"}
+        )
+        for seed in range(400)
+    ]
     # the skill is left out only where the prompt stated it
     assert {o["prompt"] for o in outs if "pick up" not in o["annotation"]} <= {
         "pick white plush lamb toy",
