@@ -91,7 +91,7 @@ def test_a_masked_out_grounded_image_changes_no_flow_loss():
 
 def test_a_rena_config_builds_without_its_labels_as_a_serving_host_does(tmp_path):
     factory = _config.LeRobotRenaDataConfig(
-        repo_id="rena/absent", base_config=_config.DataConfig(prompt_from_task=True, root=str(tmp_path)), split="train"
+        repo_id="rena/absent", base_config=_config.DataConfig(prompt_from_task=True, root=str(tmp_path))
     )
     assert factory.dataset_dir == tmp_path
     data_config = factory.create(tmp_path / "assets", _pi0_config.Pi0Config(pi05=True))

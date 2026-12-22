@@ -320,16 +320,15 @@ def test_annotation_keeps_the_skill_the_prompt_leaves_to_infer(prompt):
     assert rena_policy.annotation(_labels(), 30, boxes=False, prompt=prompt) == "pick up the white plush lamb toy"
 
 
-@pytest.mark.parametrize("boxes_in", ["text", "image"])
-def test_annotation_has_boxes_only_when_the_prompt_gives_none(tmp_path, boxes_in):
+def test_annotation_has_boxes_only_when_the_prompt_gives_none(tmp_path):
     pytest.importorskip("autolabel_prompts")
     labels = tmp_path / "autolabel.jsonl"
     labels.write_text(json.dumps(_labels()) + "\n")
-    prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in=boxes_in, annotate=True)
+    prompter = rena_policy.AutolabelPrompt(str(labels), annotate=True)
     given = set()
     for _ in range(40):
         out = prompter({"episode_index": 3, "frame_index": 10, "prompt": "task"})
-        has_box = "<loc" in out["prompt"] if boxes_in == "text" else bool(out.get("target_boxes"))
+        has_box = bool(out.get("target_boxes"))
         assert has_box != ("<loc" in out["annotation"])
         given.add(has_box)
     assert given == {True, False}
@@ -340,7 +339,7 @@ def test_annotation_names_the_object_as_the_instruction_does_about_half_the_time
     rec = _labels() | {"argus": {"matches_given": True, "issues": []}}
     labels = tmp_path / "autolabel.jsonl"
     labels.write_text(json.dumps(rec) + "\n")
-    prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", annotate=True)
+    prompter = rena_policy.AutolabelPrompt(str(labels), annotate=True)
     outs = [prompter({"episode_index": 3, "frame_index": 30, "prompt": "task"}) for _ in range(400)]
     # the skill is left out only where the prompt stated it
     assert {o["prompt"] for o in outs if "pick up" not in o["annotation"]} <= {
@@ -358,7 +357,7 @@ def test_with_the_state_in_the_prompt_only_frames_whose_prompt_leaves_it_out_kee
     labels.write_text(json.dumps(_labels()) + "\n")
 
     def outs(**kw):
-        prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", annotate=True, seed=0, **kw)
+        prompter = rena_policy.AutolabelPrompt(str(labels), annotate=True, seed=0, **kw)
         return [prompter({"episode_index": 3, "frame_index": f, "prompt": "task"}) for f in range(10, 60)]
 
     plain = outs(state_dropout=0.5)
@@ -419,7 +418,7 @@ def _weigh(labels, weights):
 
 def _tasked(labels, tasks, frames, seed=0):
     prompter = rena_policy.AutolabelPrompt(
-        str(labels), boxes_in="image", annotate=True, state_in_prompt=True, state_dropout=0.0, seed=seed, tasks=tasks
+        str(labels), annotate=True, state_in_prompt=True, state_dropout=0.0, seed=seed, tasks=tasks
     )
     return {f: prompter({"episode_index": 3, "frame_index": f, "prompt": "task"}) for f in frames}
 
@@ -603,16 +602,14 @@ def test_swap_and_detect_ask_about_a_frame_as_often_as_its_moments_weigh_up_to_t
 def test_tasks_that_cannot_be_built_are_refused():
     with pytest.raises(ValueError, match="unknown tasks"):
         rena_policy.AutolabelPrompt("x", annotate=True, tasks={"identify": 0.1})
-    with pytest.raises(ValueError, match="needs boxes_in 'image'"):
-        rena_policy.AutolabelPrompt("x", annotate=True, boxes_in="text", tasks={"overlay": 0.1})
     with pytest.raises(ValueError, match="need annotate"):
-        rena_policy.AutolabelPrompt("x", boxes_in="image", tasks={"detect": 0.1})
+        rena_policy.AutolabelPrompt("x", tasks={"detect": 0.1})
 
 
 def test_frames_holding_the_object_can_be_prompted_to_pick_and_then_train_only_the_stage(tmp_path):
     pytest.importorskip("autolabel_prompts")
     labels = _held_labels(tmp_path)
-    prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", annotate=True, pick_when_holding=1.0, seed=0)
+    prompter = rena_policy.AutolabelPrompt(str(labels), annotate=True, pick_when_holding=1.0, seed=0)
     out = {f: prompter({"episode_index": 3, "frame_index": f, "prompt": "task"}) for f in (30, 70, 95, 120)}
     assert not out[30].get("stage_only")
     assert not out[120].get("stage_only")
@@ -645,7 +642,6 @@ def test_the_pick_tail_prompts_pick_a_second_past_pick_done_and_holds_pick_chunk
         for seed in range(40):
             prompter = rena_policy.AutolabelPrompt(
                 str(labels),
-                boxes_in="image",
                 annotate=True,
                 prompt_mix=mix,
                 pick_tail_s=1.0,
@@ -701,7 +697,6 @@ def test_a_task_prompt_reading_as_a_pick_holds_no_place_frame(tmp_path):
     labels.write_text(json.dumps(rec) + "\n")
     prompter = rena_policy.AutolabelPrompt(
         str(labels),
-        boxes_in="image",
         prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0),
         pick_tail_s=1.0,
         action_lookback=1,
@@ -728,7 +723,7 @@ def test_without_a_pick_tail_the_prompts_and_actions_are_as_before(tmp_path):
     actions = np.arange(51 * 7, dtype=np.float32).reshape(51, 7)
 
     def out(**kwargs):
-        prompter = rena_policy.AutolabelPrompt(str(labels), boxes_in="image", annotate=True, seed=1, **kwargs)
+        prompter = rena_policy.AutolabelPrompt(str(labels), annotate=True, seed=1, **kwargs)
         return prompter({"episode_index": 3, "frame_index": 70, "prompt": "task", "actions": actions})
 
     plain, zero = out(), out(pick_tail_s=0.0, action_lookback=1)
@@ -747,7 +742,7 @@ def test_box_dropout_leaves_cameras_out_of_box_prompts_but_always_keeps_one(tmp_
 
     def boxes(dropout):
         prompter = rena_policy.AutolabelPrompt(
-            str(labels), boxes_in="image", prompt_mix=Mix(task=0.0, skill=0.0, boxes=1.0), box_dropout=dropout
+            str(labels), prompt_mix=Mix(task=0.0, skill=0.0, boxes=1.0), box_dropout=dropout
         )
         return [prompter({"episode_index": 3, "frame_index": 10, "prompt": "task"})["target_boxes"] for _ in range(200)]
 
@@ -765,9 +760,7 @@ def test_a_prompt_mix_sets_the_share_of_each_prompt_kind(tmp_path):
 
     labels = tmp_path / "autolabel.jsonl"
     labels.write_text(json.dumps(_labels()) + "\n")
-    prompter = rena_policy.AutolabelPrompt(
-        str(labels), boxes_in="image", prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0)
-    )
+    prompter = rena_policy.AutolabelPrompt(str(labels), prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0))
     prompts = {prompter({"episode_index": 3, "frame_index": 10, "prompt": "task"})["prompt"] for _ in range(50)}
     assert prompts == {"pick plush toy and place in box", "pick white plush lamb toy and place in cardboard box"}
 

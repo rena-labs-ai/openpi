@@ -1,8 +1,8 @@
 """Norm stats for a rena config (config.LeRobotRenaDataConfig) from the dataset's parquet files alone, without the
-videos compute_norm_stats.py decodes: the state, and the actions as the model trains on them (relative to the
-config's anchor, the gripper absolute), over the config's split. The actions get one set of stats over all steps of a
-chunk, or one per step (action_norm "per_timestep"). Quantiles are exact. The stats are kept in openpi's cache, keyed by
-everything they are computed from, so a config or commit that changes none of it copies them instead.
+videos compute_norm_stats.py decodes: the state, and the actions as the model trains on them (the joints relative to
+the command the step before, the gripper absolute), one set of stats per step of the chunk, over the config's train
+split. Quantiles are exact. The stats are kept in openpi's cache, keyed by everything they are computed from, so a
+config or commit that changes none of it copies them instead.
 
     uv run scripts/compute_rena_norm_stats.py --config-name pi05_rena_cotrain_grounding_mv_picktail_v6
 """
@@ -30,11 +30,11 @@ def chunks(state: np.ndarray, action: np.ndarray, horizon: int, lookback: int) -
     return action[idx]
 
 
-def model_view(state: np.ndarray, actions: np.ndarray, anchor: str) -> tuple[np.ndarray, np.ndarray]:
+def model_view(state: np.ndarray, actions: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """The state and actions the model sees, through the config's own transforms."""
-    data = {"observation.state": state, "actions": actions}
-    if anchor == "command":
-        data = rena_policy.AnchorOnCommand()(rena_policy.SplitPrevAction()(data))
+    data = rena_policy.AnchorOnCommand()(
+        rena_policy.SplitPrevAction()({"observation.state": state, "actions": actions})
+    )
     out = _transforms.DeltaActions(_transforms.make_bool_mask(6, -1))(
         {"state": data["observation.state"], "actions": np.array(data["actions"], dtype=np.float32)}
     )
@@ -48,15 +48,12 @@ def stats(x: np.ndarray, axis) -> normalize.NormStats:
 
 
 def cache_key(config: _config.TrainConfig, data_config: _config.DataConfig, files: list[pathlib.Path]) -> str:
-    """What the stats depend on: the episodes' parquet files, the split, the action chunking and anchor, and the code
+    """What the stats depend on: the episodes' parquet files, the split, the action chunking, and the code
     that turns them into the model's view."""
-    factory = config.data
     parts = {
         "files": [(str(f), f.stat().st_size, f.stat().st_mtime_ns) for f in files],
         "horizon": config.model.action_horizon,
         "lookback": data_config.action_lookback,
-        "anchor": factory.anchor,
-        "action_norm": factory.action_norm,
         "code": [
             pathlib.Path(__file__).read_text(),
             *(inspect.getsource(c) for c in (rena_policy.SplitPrevAction, rena_policy.AnchorOnCommand)),
@@ -67,22 +64,16 @@ def cache_key(config: _config.TrainConfig, data_config: _config.DataConfig, file
 
 
 def compute(config: _config.TrainConfig, data_config: _config.DataConfig, files: list[pathlib.Path]) -> dict:
-    factory = config.data
     states, actions = [], []
     for f in files:
         episode = pd.read_parquet(f, columns=["observation.state", "action"])
         s, a = np.stack(episode["observation.state"]), np.stack(episode["action"])
-        st, ac = model_view(s, chunks(s, a, config.model.action_horizon, data_config.action_lookback), factory.anchor)
+        st, ac = model_view(s, chunks(s, a, config.model.action_horizon, data_config.action_lookback))
         states.append(st)
         actions.append(ac)
     state, action = np.concatenate(states), np.concatenate(actions)
-    per_step = factory.action_norm == "per_timestep"
-    norm = {
-        "state": stats(state, 0),
-        "actions": stats(action, 0) if per_step else stats(action.reshape(-1, action.shape[-1]), 0),
-    }
-    print(f"{len(states)} episodes, {len(state)} frames, actions {action.shape[1:]} ({factory.action_norm})")
-    return norm
+    print(f"{len(states)} episodes, {len(state)} frames, actions {action.shape[1:]}")
+    return {"state": stats(state, 0), "actions": stats(action, 0)}
 
 
 def main(config_name: str, out_dir: pathlib.Path | None = None) -> None:

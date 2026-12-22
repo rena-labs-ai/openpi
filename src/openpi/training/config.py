@@ -382,22 +382,15 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
 @dataclasses.dataclass(frozen=True)
 class LeRobotRenaDataConfig(DataConfigFactory):
     """A dataset rena-autolabel wrote (autolabel/write_dataset.py): renav2 recordings with their labels in
-    meta/autolabel.jsonl, which give each frame's prompt (rena_policy.AutolabelPrompt). Actions are absolute joint
-    targets in the data and deltas from the chunk's first state for the model, the gripper absolute."""
+    meta/autolabel.jsonl, which give each frame's prompt (rena_policy.AutolabelPrompt), trained on rena_split's train
+    part. Actions are absolute joint targets in the data and, for the model, deltas from the joint targets commanded the
+    step before (rena_policy.AnchorOnCommand), the gripper absolute, normalised per step of the chunk with the stats
+    scripts/compute_rena_norm_stats.py writes."""
 
     # Share of training frames whose prompt leaves the state out.
     state_dropout: float = 0.0
-    # Where the target boxes reach the policy: as <loc> tokens in the prompt, drawn on the camera images, or nowhere.
-    boxes_in: Literal["text", "image", "none"] = "text"
-    # The episodes to use: all, or rena_split's train, holdout or site part.
-    split: Literal["all", "train", "holdout", "site"] = "all"
     # Deployments (autolabel.jsonl's dataset) held out whole, as the site split: an office the model never trains in.
     site_holdout: tuple[str, ...] = ()
-    # What each chunk's joint actions are relative to: the measured joints at its first frame, or the joint targets
-    # commanded the step before (rena_policy.AnchorOnCommand), which carry no tracking lag or sag.
-    anchor: Literal["state", "command"] = "state"
-    # Action norm stats over all steps of a chunk, or one per step, as scripts/compute_rena_norm_stats.py writes them.
-    action_norm: Literal["global", "per_timestep"] = "global"
     vl_datasets: Sequence[str] = ()
     vl_share: float = 0.0
     vl_weights: Sequence[float] = ()
@@ -432,8 +425,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         labels = self.dataset_dir / "meta/autolabel.jsonl"
         # A serving host builds this config without the dataset; training without the labels fails at its first prompt.
         split = rena_split(labels, self.site_holdout) if labels.exists() else None
-        episodes = None if split is None or self.split == "all" else split[self.split]
-        command = self.anchor == "command"
+        episodes = None if split is None else split["train"]
         targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
         repack_transform = _transforms.Group(
             inputs=[
@@ -454,7 +446,6 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                 rena_policy.AutolabelPrompt(
                     str(labels),
                     state_dropout=self.state_dropout,
-                    boxes_in=self.boxes_in,
                     annotate=targets,
                     state_in_prompt=model_config.discrete_state_input,
                     tasks=self.tasks if targets else {},
@@ -463,20 +454,20 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     prompt_mix=self.prompt_mix,
                     box_dropout=self.box_dropout,
                     pick_tail_s=self.pick_tail_s,
-                    action_lookback=1 if command else 0,
+                    action_lookback=1,
                 ),
-                *([rena_policy.SplitPrevAction()] if command else []),
+                rena_policy.SplitPrevAction(),
             ]
         )
         base = self.create_base_config(assets_dirs, model_config)
-        if base.norm_stats is not None and (base.norm_stats["actions"].q01.ndim == 2) != (
-            self.action_norm == "per_timestep"
-        ):
-            raise ValueError(f"{base.asset_id}'s action norm stats are not {self.action_norm}")
+        if base.norm_stats is not None and base.norm_stats["actions"].q01.ndim != 2:
+            raise ValueError(
+                f"{base.asset_id}'s action norm stats are not per step: run scripts/compute_rena_norm_stats.py"
+            )
         delta_action_mask = _transforms.make_bool_mask(6, -1)
         data_transforms = _transforms.Group(
             inputs=[
-                *([rena_policy.AnchorOnCommand()] if command else []),
+                rena_policy.AnchorOnCommand(),
                 rena_policy.RenaInputs(),
                 _transforms.DeltaActions(delta_action_mask),
             ],
@@ -489,7 +480,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             model_transforms=ModelTransformFactory()(model_config),
             action_sequence_keys=self.action_sequence_keys,
             episodes=None if episodes is None else sorted(episodes),
-            action_lookback=1 if command else 0,
+            action_lookback=1,
             vl_datasets=self.vl_datasets,
             vl_share=self.vl_share,
             vl_weights=self.vl_weights,
@@ -801,10 +792,6 @@ def _rena_grounding(
             repo_id=repo_id,
             base_config=DataConfig(prompt_from_task=True),
             state_dropout=0.2,
-            boxes_in="image",
-            split="train",
-            anchor="command",
-            action_norm="per_timestep",
             site_holdout=() if toronto else TORONTO,
             vl_datasets=tuple(vl),
             vl_share=0.1,

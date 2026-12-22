@@ -25,7 +25,7 @@ import pathlib
 import re
 import threading
 import time
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import einops
 import numpy as np
@@ -230,11 +230,10 @@ class AutolabelPrompt(transforms.DataTransformFn):
     """Each training frame's prompt, sampled afresh every time the frame is drawn from rena-autolabel's labels
     (meta/autolabel.jsonl beside the dataset, autolabel_prompts.sample: the task, the skill, or the skill with the
     target's box per camera), and with probability state_dropout the state left out of the prompt (TokenizePrompt's
-    drop_state). boxes_in "text" writes the boxes into the prompt as PaliGemma <loc> tokens, "image" passes them as
-    target_boxes for RenaInputs to draw, "none" never draws a box prompt: the skill prompt takes its share. With
-    annotate, the frame's annotation for the backbone's target, with the boxes only when the prompt gives none; with
-    state_in_prompt as well, only on frames whose prompt leaves the state out, since pi05_base answers a prompt that
-    carries the state with actions, not language. With tasks, a share of the frames instead teach the backbone to
+    drop_state). The boxes go to RenaInputs as target_boxes, to draw on the images. With annotate, the frame's
+    annotation for the backbone's target, with the boxes only when the prompt gives none; with state_in_prompt as well,
+    only on frames whose prompt leaves the state out, since pi05_base answers a prompt that carries the state with
+    actions, not language. With tasks, a share of the frames instead teach the backbone to
     ground objects (TASKS), the skill's target and the inventory moments of inventory.jsonl beside the labels, rare
     objects more often (_task).
     It is a repack transform, so it never runs at serving time.
@@ -245,7 +244,6 @@ class AutolabelPrompt(transforms.DataTransformFn):
     # The inventory moments' file beside the labels.
     inventory: str = "inventory.jsonl"
     state_dropout: float = 0.0
-    boxes_in: Literal["text", "image", "none"] = "text"
     # Fixes each frame's draw, for evaluations that must give every model the same prompts.
     seed: int | None = None
     annotate: bool = False
@@ -275,8 +273,6 @@ class AutolabelPrompt(transforms.DataTransformFn):
             raise ValueError(f"task shares {dict(self.tasks)} add up to more than 1")
         if self.tasks and not self.annotate:
             raise ValueError("the grounding tasks teach the backbone's language targets: they need annotate")
-        if self.tasks.get("overlay") and self.boxes_in != "image":
-            raise ValueError("overlay draws its boxes on the images: it needs boxes_in 'image'")
 
     @functools.cached_property
     def _records(self) -> dict[int, dict]:
@@ -298,8 +294,7 @@ class AutolabelPrompt(transforms.DataTransformFn):
     def mix(self) -> "Mix":
         from autolabel_prompts import Mix
 
-        mix = self.prompt_mix or Mix()
-        return dataclasses.replace(mix, skill=mix.skill + mix.boxes, boxes=0.0) if self.boxes_in == "none" else mix
+        return self.prompt_mix or Mix()
 
     def _dropped(self, boxes: dict[str, list[float]], rng: np.random.Generator) -> dict[str, list[float]]:
         """The boxes less those box_dropout leaves out, or one camera's, drawn evenly, where it would leave none."""
@@ -313,7 +308,6 @@ class AutolabelPrompt(transforms.DataTransformFn):
 
     def __call__(self, data: dict) -> dict:
         from autolabel_prompts import sample
-        from autolabel_prompts import with_boxes
 
         data = dict(data)
         episode, frame = int(data.pop("episode_index")), int(data.pop("frame_index"))
@@ -324,10 +318,7 @@ class AutolabelPrompt(transforms.DataTransformFn):
             commanded, pick_tail = self._in_pick_tail(rec, frame, rng)
             text, boxes = sample(commanded, frame, rng, self.mix)
             boxes = self._dropped(boxes, rng)
-            if self.boxes_in == "text":
-                data["prompt"] = with_boxes(text, boxes, rec["image_sizes"], self.mix.input_px)
-            else:
-                data["prompt"], data["target_boxes"] = text, boxes
+            data["prompt"], data["target_boxes"] = text, boxes
         if self.annotate:
             from autolabel_prompts import class_names
 
@@ -387,12 +378,11 @@ class AutolabelPrompt(transforms.DataTransformFn):
 
     def _picking_while_holding(self, rec: dict, frame: int, rng: np.random.Generator) -> dict:
         """The pick skill's prompt on a frame its recording holds the object on, with the boxes a robot asked to pick
-        is shown (the object where it lay, as boxes_in draws them) as often as box prompts carry them; {} elsewhere."""
+        is shown (the object where it lay) as often as box prompts carry them; {} elsewhere."""
         from autolabel_prompts import CAMS
         from autolabel_prompts import boxes_at
         from autolabel_prompts import class_names
         from autolabel_prompts import skill_text
-        from autolabel_prompts import with_boxes
 
         by = {sk["name"]: sk for sk in rec["skills"]}
         pick, place = by.get("pick"), by.get("place")
@@ -402,10 +392,9 @@ class AutolabelPrompt(transforms.DataTransformFn):
         text = skill_text(pick, names=names)
         labels = boxes_at(pick, pick["start"], "deploy") if rng.random() < self.mix.boxes else {}
         boxes = self._dropped({c: b["box"] for _, c in CAMS if (b := labels.get(c))}, rng)
-        out = {"stage_only": True} | ({"annotation": ""} if self.annotate else {})
-        if self.boxes_in == "text":
-            return out | {"prompt": with_boxes(text, boxes, rec["image_sizes"], self.mix.input_px)}
-        return out | {"prompt": text, "target_boxes": boxes}
+        return {"stage_only": True, "prompt": text, "target_boxes": boxes} | (
+            {"annotation": ""} if self.annotate else {}
+        )
 
 
 def _held_after(actions: np.ndarray, first: int, last: int) -> np.ndarray:
