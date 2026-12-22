@@ -252,7 +252,6 @@ class TokenizePrompt(DataTransformFn):
     def __call__(self, data: DataDict) -> DataDict:
         if (prompt := data.pop("prompt", None)) is None:
             raise ValueError("Prompt is required")
-        # Set per sample by a training-only transform (rena_policy.AutolabelPrompt): leave the state out of the prompt.
         drop_state = bool(data.pop("drop_state", False))
 
         if self.discrete_state_input:

@@ -155,7 +155,7 @@ def train_step(
             chunked_loss, nll, stage_logits = model.compute_target_loss(rng, observation, actions, train=True)
             target_ce = _pi0.target_ce(nll, observation.target_loss_mask)
             aux = {"target_ce": target_ce}
-            if acts is not None:  # the flow over the samples with actions to learn
+            if acts is not None:
                 chunked_loss = chunked_loss * acts[:, None] * (acts.shape[0] / jnp.maximum(jnp.sum(acts), 1))
                 aux |= {
                     "target_ce_robot": target_ce_of(nll, observation.target_loss_mask, acts),

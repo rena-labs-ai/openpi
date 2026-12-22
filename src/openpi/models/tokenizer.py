@@ -25,8 +25,7 @@ class PaligemmaTokenizer:
     ) -> tuple[np.ndarray, np.ndarray]:
         cleaned_text = prompt.strip().replace("_", " ").replace("\n", " ")
         if state is not None:
-            # This is the Pi05 format, where the state is part of the discrete language input. drop_state (state
-            # dropout in training) keeps the format and leaves the state out.
+            # This is the Pi05 format, where the state is part of the discrete language input.
             discretized_state = np.digitize(state, bins=np.linspace(-1, 1, 256 + 1)[:-1]) - 1
             state_str = "" if drop_state else ", State: " + " ".join(map(str, discretized_state))
             full_prompt = f"Task: {cleaned_text}{state_str};\nAction: "
