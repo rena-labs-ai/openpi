@@ -1,7 +1,11 @@
+import json
 import types
 
 import numpy as np
 import pandas as pd
+
+import openpi.models.pi0_config as _pi0_config
+from openpi.training import config as _config
 
 from . import compute_rena_norm_stats
 
@@ -27,3 +31,26 @@ def test_stats_give_each_step_its_own_row_with_the_joints_relative_to_the_last_c
     assert norm["state"].mean.shape == (7,)
     np.testing.assert_allclose(norm["actions"].mean[:, :6], 0.0, atol=1e-6)
     np.testing.assert_allclose(norm["actions"].mean[:, 6], (5 * 1 + 6 * 2) / 11, atol=1e-6)
+
+
+def test_a_config_of_several_repos_takes_stats_over_each_repos_labelled_episodes(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
+    monkeypatch.setenv("OPENPI_DATA_HOME", str(tmp_path / "cache"))
+    for repo, source_key in (("lab/a_ch", "robot/a:1"), ("lab/b_ch", "robot/b:1")):
+        for i, n in enumerate((5, 6)):
+            path = tmp_path / repo / f"data/chunk-000/episode_{i:06d}.parquet"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            zeros = list(np.zeros((n, 7), np.float32))
+            pd.DataFrame({"observation.state": zeros, "action": zeros}).to_parquet(path)
+        (tmp_path / repo / "meta").mkdir()
+        (tmp_path / repo / "meta/autolabel.jsonl").write_text(
+            json.dumps({"episode_index": 1, "source_key": source_key})
+        )
+    config = _config.TrainConfig(
+        name="ch",
+        model=_pi0_config.Pi0Config(pi05=True, action_horizon=3),
+        data=_config.LeRobotRenaDataConfig(repo_ids=("lab/a_ch", "lab/b_ch")),
+    )
+    monkeypatch.setattr(_config, "get_config", lambda name: config)
+    compute_rena_norm_stats.main("ch", out_dir=tmp_path / "out")
+    assert "2 episodes, 12 frames" in capsys.readouterr().out

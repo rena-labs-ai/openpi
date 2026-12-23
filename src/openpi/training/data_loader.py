@@ -1,4 +1,5 @@
 from collections.abc import Iterator, Sequence
+import dataclasses
 import logging
 import multiprocessing
 import os
@@ -128,10 +129,41 @@ class FakeDataset(Dataset):
         return self._num_samples
 
 
+@dataclasses.dataclass(frozen=True)
+class _WithRepoId:
+    repo_id: str
+
+    def __call__(self, data: dict) -> dict:
+        return {**data, "repo_id": self.repo_id}
+
+
 def create_torch_dataset(
     data_config: _config.DataConfig, action_horizon: int, model_config: _model.BaseModelConfig
 ) -> Dataset:
     """Create a dataset for training."""
+    if data_config.repo_episodes:
+        from lerobot.common.constants import HF_LEROBOT_HOME
+
+        return torch.utils.data.ConcatDataset(
+            [
+                TransformedDataset(
+                    create_torch_dataset(
+                        dataclasses.replace(
+                            data_config,
+                            repo_id=repo,
+                            root=str(HF_LEROBOT_HOME / repo),
+                            episodes=episodes,
+                            repo_episodes={},
+                        ),
+                        action_horizon,
+                        model_config,
+                    ),
+                    [_WithRepoId(repo)],
+                )
+                for repo, episodes in data_config.repo_episodes.items()
+                if episodes
+            ]
+        )
     repo_id = data_config.repo_id
     if repo_id is None:
         raise ValueError("Repo ID is not set. Cannot create dataset.")

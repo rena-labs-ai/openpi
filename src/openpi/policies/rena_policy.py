@@ -371,6 +371,18 @@ class AutolabelPrompt(transforms.DataTransformFn):
         return {}
 
 
+@dataclasses.dataclass(frozen=True)
+class RepoPrompts(transforms.DataTransformFn):
+    """AutolabelPrompt for a sample of several LeRobot repos (DataConfig.repo_episodes): its repo_id picks the
+    repo's own prompter, so repos that share an episode index never share its labels."""
+
+    prompts: Mapping[str, AutolabelPrompt]
+
+    def __call__(self, data: dict) -> dict:
+        data = dict(data)
+        return self.prompts[data.pop("repo_id")](data)
+
+
 def _held_after(actions: np.ndarray, first: int, last: int) -> np.ndarray:
     """The action sequence starting at frame ``first``, its steps after frame ``last`` repeating that frame's."""
     actions = np.array(actions)

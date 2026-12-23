@@ -7,6 +7,7 @@ config or commit that changes none of it copies them instead.
     uv run scripts/compute_rena_norm_stats.py --config-name pi05_rena_cotrain_grounding_mv_picktail_v6
 """
 
+from collections.abc import Sequence
 import hashlib
 import inspect
 import json
@@ -76,14 +77,28 @@ def compute(config: _config.TrainConfig, data_config: _config.DataConfig, files:
     return {"state": stats(state, 0), "actions": stats(action, 0)}
 
 
+def episode_files(dataset_dir: pathlib.Path, episodes: Sequence[int] | None) -> list[pathlib.Path]:
+    files = sorted((dataset_dir / "data").rglob("episode_*.parquet"))
+    if episodes is None:
+        return files
+    keep = set(episodes)
+    return [f for f in files if int(f.stem.split("_")[1]) in keep]
+
+
 def main(config_name: str, out_dir: pathlib.Path | None = None) -> None:
     config = _config.get_config(config_name)
     factory = config.data
     data_config = factory.create(pathlib.Path(tempfile.mkdtemp()), config.model)
-    files = sorted((factory.dataset_dir / "data").rglob("episode_*.parquet"))
-    if data_config.episodes is not None:
-        keep = set(data_config.episodes)
-        files = [f for f in files if int(f.stem.split("_")[1]) in keep]
+    if data_config.repo_episodes:
+        from lerobot.common.constants import HF_LEROBOT_HOME
+
+        files = [
+            f
+            for repo, episodes in data_config.repo_episodes.items()
+            for f in episode_files(HF_LEROBOT_HOME / repo, episodes)
+        ]
+    else:
+        files = episode_files(factory.dataset_dir, data_config.episodes)
     cached = download.get_cache_dir() / "rena_norm_stats" / cache_key(config, data_config, files)
     if (cached / "norm_stats.json").exists():
         norm = normalize.load(cached)

@@ -1,7 +1,9 @@
 import dataclasses
 import json
 
+from autolabel_prompts import Mix
 import jax
+from lerobot.common.datasets.lerobot_dataset import LeRobotDataset
 import numpy as np
 import pytest
 
@@ -10,6 +12,7 @@ import openpi.models.pi0_config as _pi0_config
 from openpi.policies import rena_policy
 from openpi.shared import normalize as _normalize
 from openpi.training import config as _config
+from openpi.training import data_loader as _data_loader
 
 MASK = _transforms.make_bool_mask(6, -1)
 
@@ -97,3 +100,72 @@ def test_a_rena_config_builds_without_its_labels_as_a_serving_host_does(tmp_path
     prompter = next(t for t in data_config.repack_transforms.inputs if isinstance(t, rena_policy.AutolabelPrompt))
     with pytest.raises(FileNotFoundError):
         prompter({"episode_index": 0, "frame_index": 0, "prompt": "pick toy"})
+
+
+def _lerobot_repo(home, repo_id, episodes, labels):
+    """A LeRobot repo under home of four-frame episodes whose LeRobot task is "pick cube", labelled by labels."""
+    cams = [f"observation.images.{cam}" for cam in rena_policy.CAMERAS.values()]
+    vec = {"dtype": "float32", "shape": (7,), "names": None}
+    features = {
+        "observation.state": vec,
+        "action": vec,
+        "observation.task_stage": {"dtype": "int64", "shape": (1,), "names": None},
+        **{cam: {"dtype": "image", "shape": (8, 8, 3), "names": ["height", "width", "channel"]} for cam in cams},
+    }
+    dataset = LeRobotDataset.create(repo_id, fps=10, root=home / repo_id, features=features, use_videos=False)
+    for _ in range(episodes):
+        for _ in range(4):
+            dataset.add_frame(
+                {
+                    "observation.state": np.zeros(7, np.float32),
+                    "action": np.zeros(7, np.float32),
+                    "observation.task_stage": np.zeros(1, np.int64),
+                    **{cam: np.zeros((8, 8, 3), np.uint8) for cam in cams},
+                    "task": "pick cube",
+                }
+            )
+        dataset.save_episode()
+    (home / repo_id / "meta/autolabel.jsonl").write_text("\n".join(json.dumps(rec) for rec in labels))
+
+
+def _picks(episode, source_key, obj):
+    return {
+        "episode_index": episode,
+        "source_key": source_key,
+        "instruction": f"pick {obj}",
+        "fps": 10,
+        "skills": [{"name": "pick", "start": 0, "object": obj}],
+    }
+
+
+def _ch_samples(home, *repo_ids):
+    """Each frame the repos give training, as the Rena repack transforms prompt it from the task alone."""
+    model = _pi0_config.Pi0Config(pi05=True)
+    factory = _config.LeRobotRenaDataConfig(
+        repo_ids=repo_ids,
+        base_config=_config.DataConfig(prompt_from_task=True),
+        prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0),
+    )
+    data_config = factory.create(home / "assets", model)
+    dataset = _data_loader.create_torch_dataset(data_config, 3, model)
+    repack = _transforms.compose(data_config.repack_transforms.inputs)
+    return [(int(dataset[i]["episode_index"]), repack(dataset[i])["prompt"]) for i in range(len(dataset))]
+
+
+def test_a_ch_repo_trains_only_its_episodes_with_a_label(tmp_path, monkeypatch):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
+    # episode 0 is a recording's first cut, 1 and 2 its pick and place cuts, 3 a recording without labels
+    _lerobot_repo(tmp_path, "deployment/r1_ch", 4, [_picks(0, "robot/a:1", "red cube")])
+    assert _ch_samples(tmp_path, "deployment/r1_ch") == [(0, "pick red cube")] * 4
+
+
+def test_ch_repos_that_share_an_episode_index_keep_their_own_labels(tmp_path, monkeypatch):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
+    _lerobot_repo(tmp_path, "lab/a_ch", 1, [_picks(0, "robot/a:1", "red cube")])
+    _lerobot_repo(tmp_path, "lab/b_ch", 2, [_picks(1, "robot/b:2", "green cup"), _picks(0, "robot/b:1", "blue ball")])
+    assert _ch_samples(tmp_path, "lab/a_ch", "lab/b_ch") == [
+        *[(0, "pick red cube")] * 4,
+        *[(0, "pick blue ball")] * 4,
+        *[(1, "pick green cup")] * 4,
+    ]
+
