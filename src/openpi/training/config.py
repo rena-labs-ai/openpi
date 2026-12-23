@@ -435,7 +435,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                 raise ValueError(f"{absent} are not under HF_LEROBOT_HOME ({HF_LEROBOT_HOME})")
             for repo, path in labels.items():
                 episodes = (
-                    sorted(rena_split(path)["train"] & rena_selected(path, self.allow_findings))
+                    sorted(rena_split(path)["train"] & episodes_with_allowed_findings(path, self.allow_findings))
                     if path.exists()
                     else []
                 )
@@ -509,7 +509,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         )
 
 
-def rena_selected(labels_path: pathlib.Path | str, allowed: Sequence[str] = ()) -> set[int]:
+def episodes_with_allowed_findings(labels_path: pathlib.Path | str, allowed: Sequence[str] = ()) -> set[int]:
     records = map(json.loads, pathlib.Path(labels_path).read_text().splitlines())
     return {rec["episode_index"] for rec in records if all(f["kind"] in allowed for f in rec.get("findings", ()))}
 
