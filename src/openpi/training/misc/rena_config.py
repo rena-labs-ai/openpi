@@ -106,6 +106,7 @@ def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
         target_loss_weight=0.02,
         batch_size=32,
         num_train_steps=41_000,
+        holdout_interval=1000,
         fsdp_devices=4,
         num_workers=16,
     )
