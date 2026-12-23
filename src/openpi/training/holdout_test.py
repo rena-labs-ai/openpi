@@ -6,6 +6,7 @@ import openpi.models.pi0_config as _pi0_config
 from openpi.training import config as _config
 from openpi.training import data_loader as _data_loader
 from openpi.training import holdout
+from openpi.training import rena_test
 
 
 def chunk(gripper_switch_at: int | None, joints: float = 0.0) -> np.ndarray:
@@ -74,3 +75,30 @@ def test_a_two_repo_holdout_takes_only_each_repos_own_held_out_episodes(tmp_path
     assert loaded == {repo: sorted(split["holdout"]) for repo, split in splits.items()}
     assert loaded["lab/a_ch"] != loaded["deployment/r1_ch"]
     assert all(set(loaded[repo]).isdisjoint(split["train"]) for repo, split in splits.items())
+
+
+def test_each_scored_frame_takes_the_dataset_of_its_own_repos_record(tmp_path, monkeypatch):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
+    # robot/a:52 and :71 hash into the holdout, :0 and :1 into train
+    repos = [("lab/a_ch", "lab/a", "robot/a:52", "robot/a:0"), ("deployment/r1_ch", "r1", "robot/a:71", "robot/a:1")]
+    for repo, dataset, *source_keys in repos:
+        records = [
+            {
+                "episode_index": episode,
+                "source_key": source_key,
+                "dataset": dataset,
+                "instruction": "pick red cube",
+                "fps": 10,
+                "skills": [{"name": "pick", "start": 0, "object": "red cube", "track": {}, "deploy": {}}],
+            }
+            for episode, source_key in enumerate(source_keys)
+        ]
+        rena_test._lerobot_repo(tmp_path, repo, 2, records)  # noqa: SLF001
+    config = _config.TrainConfig(
+        name="test",
+        model=_pi0_config.Pi0Config(pi05=True),
+        data=_config.LeRobotRenaDataConfig(
+            repo_ids=("lab/a_ch", "deployment/r1_ch"), base_config=_config.DataConfig(prompt_from_task=True)
+        ),
+    )
+    assert holdout.load(config, {}, batch_size=1).datasets == ["lab/a"] * 4 + ["r1"] * 4

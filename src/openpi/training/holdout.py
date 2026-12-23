@@ -131,7 +131,7 @@ def load(
         # copied before the inputs run: DeltaActions subtracts in place, on memory np.asarray shares with the tensor
         want.append(np.array(raw["action"], dtype=np.float32)[data_config.action_lookback :])
         repo = raw["repo_id"]
-        datasets.append(records[repo][int(raw["episode_index"])].get("dataset", repo))
+        datasets.append(records[repo][int(raw["episode_index"])]["dataset"])
         prompted = repack(dict(raw))
         kinds.append("boxes" if prompted["target_boxes"] else "text")
         samples.append(inputs(prompted))
