@@ -59,8 +59,7 @@ def _rena_grounding(
     by PANTHEON_WEIGHTS, a quarter its subtask set and three quarters its dense boxes), RoboRefIt and our dense boxes on
     all three cameras (vl/dense_rena_mv) 20% each, RoboPoint objects and RefCOCO 10% each.
 
-    The dataset is rena_autolabel_v6_interp; the _ch configs train on the repos --data.repo-ids lists, with their norm
-    stats under asset id rena_ch. A pick-and-place recording's pick prompt is as production's pick
+    The dataset is rena_autolabel_v6_interp. A pick-and-place recording's pick prompt is as production's pick
     episodes train it, running a second past pick done with its action chunks held there. 41k steps are an epoch:
     1,163,834 training frames and their tenth of VL samples, 32 a batch.
 

@@ -38,21 +38,39 @@ def test_joint_errors_cover_the_whole_chunk_per_step_and_per_joint():
     np.testing.assert_allclose(s["joint_mae"], 0.12 + 0.5 / 6)
 
 
-def test_load_takes_the_frames_of_rena_splits_held_out_episodes(tmp_path, monkeypatch):
-    (tmp_path / "meta").mkdir()
-    labels = tmp_path / "meta/autolabel.jsonl"
-    labels.write_text("\n".join(json.dumps({"episode_index": i, "source_key": f"robot/ep_{i}"}) for i in range(200)))
+def _labelled_repos(home, monkeypatch, repos):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", home)
+    labels = {}
+    for repo, source in repos.items():
+        labels[repo] = home / repo / "meta/autolabel.jsonl"
+        labels[repo].parent.mkdir(parents=True)
+        labels[repo].write_text(
+            "\n".join(json.dumps({"episode_index": i, "source_key": f"{source}/ep_{i}"}) for i in range(200))
+        )
     config = _config.TrainConfig(
         name="test",
         model=_pi0_config.Pi0Config(pi05=True),
         data=_config.LeRobotRenaDataConfig(
-            repo_id="rena/test", base_config=_config.DataConfig(prompt_from_task=True, root=str(tmp_path))
+            repo_ids=tuple(repos), base_config=_config.DataConfig(prompt_from_task=True)
         ),
     )
-    episodes = []
+    loaded = {}
     monkeypatch.setattr(
-        _data_loader, "create_torch_dataset", lambda data_config, *_: episodes.extend(data_config.episodes) or []
+        _data_loader, "create_torch_dataset", lambda data_config, *_: loaded.update(data_config.repo_episodes) or []
     )
     assert holdout.load(config, {}, batch_size=2) is None
-    assert episodes == sorted(_config.rena_split(labels)["holdout"])
-    assert 0 < len(episodes) < 30
+    return labels, loaded
+
+
+def test_load_takes_the_frames_of_rena_splits_held_out_episodes(tmp_path, monkeypatch):
+    labels, loaded = _labelled_repos(tmp_path, monkeypatch, {"rena/test": "robot"})
+    assert loaded == {"rena/test": sorted(_config.rena_split(labels["rena/test"])["holdout"])}
+    assert 0 < len(loaded["rena/test"]) < 30
+
+
+def test_a_two_repo_holdout_takes_only_each_repos_own_held_out_episodes(tmp_path, monkeypatch):
+    labels, loaded = _labelled_repos(tmp_path, monkeypatch, {"lab/a_ch": "robot_a", "deployment/r1_ch": "robot_b"})
+    splits = {repo: _config.rena_split(path) for repo, path in labels.items()}
+    assert loaded == {repo: sorted(split["holdout"]) for repo, split in splits.items()}
+    assert loaded["lab/a_ch"] != loaded["deployment/r1_ch"]
+    assert all(set(loaded[repo]).isdisjoint(split["train"]) for repo, split in splits.items())

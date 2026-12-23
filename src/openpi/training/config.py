@@ -411,7 +411,6 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     prompt_mix: Mix | None = None
     box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
     action_sequence_keys: Sequence[str] = ("action",)
-    # repo_ids replaces it.
     repo_id: tyro.conf.Suppress[str | None] = None
     # The LeRobot repos under HF_LEROBOT_HOME. Episodes without a label in their repo's meta/autolabel.jsonl are left
     # out.
@@ -430,7 +429,6 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         tasks = self.tasks if targets else {}
         labels = {repo: HF_LEROBOT_HOME / repo / "meta/autolabel.jsonl" for repo in self.repo_ids}
         repo_episodes = {}
-        # A serving host builds this config with none of its repos there, or none listed.
         if any((HF_LEROBOT_HOME / repo).exists() for repo in self.repo_ids):
             for repo, path in labels.items():
                 episodes = (
@@ -509,9 +507,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
 
 
 def rena_selected(labels_path: pathlib.Path | str, allowed: Sequence[str] = ()) -> set[int]:
-    """The episodes rena-autolabel's write_dataset.py would write: those whose findings are all of the allowed kinds."""
     records = map(json.loads, pathlib.Path(labels_path).read_text().splitlines())
-    # Records written before findings existed (v6) carry none.
     return {rec["episode_index"] for rec in records if all(f["kind"] in allowed for f in rec.get("findings", ()))}
 
 

@@ -2,8 +2,7 @@
 videos compute_norm_stats.py decodes: the state, and the actions as the model trains on them (the joints relative to
 the command the step before, the gripper absolute), one set of stats per step of the chunk, over the config's train
 split. Quantiles are exact. The stats are kept in openpi's cache, keyed by everything they are computed from, so a
-config or commit that changes none of it copies them instead. Beside them, COVERED lists the episodes of each repo they
-were taken over. It takes train.py's arguments:
+config or commit that changes none of it copies them instead. It takes train.py's arguments:
 
     uv run scripts/compute_rena_norm_stats.py pi05_rena_grounding_ch --exp-name=x --data.repo-ids lab/a_ch deployment/r1_ch
 """
