@@ -434,11 +434,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             if absent:
                 raise ValueError(f"{absent} are not under HF_LEROBOT_HOME ({HF_LEROBOT_HOME})")
             for repo, path in labels.items():
-                episodes = (
-                    sorted(rena_split(path)["train"] & episodes_with_allowed_findings(path, self.allow_findings))
-                    if path.exists()
-                    else []
-                )
+                episodes = sorted(rena_split(path, self.allow_findings)["train"]) if path.exists() else []
                 if episodes:
                     repo_episodes[repo] = episodes
                 else:
@@ -512,17 +508,15 @@ class LeRobotRenaDataConfig(DataConfigFactory):
 COVERED = "repo_episodes.json"
 
 
-def episodes_with_allowed_findings(labels_path: pathlib.Path | str, allowed: Sequence[str] = ()) -> set[int]:
-    records = map(json.loads, pathlib.Path(labels_path).read_text().splitlines())
-    return {rec["episode_index"] for rec in records if all(f["kind"] in allowed for f in rec.get("findings", ()))}
-
-
-def rena_split(labels_path: pathlib.Path | str) -> dict[str, set[int]]:
+def rena_split(labels_path: pathlib.Path | str, allowed: Sequence[str] = ()) -> dict[str, set[int]]:
     """rena-autolabel's episodes split by recording: about one in twenty held out, chosen by a hash of the recording's
-    source key, so a recording stays on its side when the dataset is rewritten with others."""
+    source key, so a recording stays on its side when the dataset is rewritten with others. A record with a finding
+    (rena-autolabel's join_argus.py) of a kind not in allowed is on neither side."""
     split = {"train": set(), "holdout": set()}
     for line in pathlib.Path(labels_path).read_text().splitlines():
         rec = json.loads(line)
+        if not all(f["kind"] in allowed for f in rec.get("findings", ())):
+            continue
         part = "holdout" if zlib.crc32(rec["source_key"].encode()) % 20 == 0 else "train"
         split[part].add(rec["episode_index"])
     return split
