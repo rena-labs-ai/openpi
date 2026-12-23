@@ -278,3 +278,9 @@ def test_the_rena_configs_build_without_their_repos_as_a_serving_host_does(tmp_p
         assert (data_config.repo_id, data_config.repo_episodes, data_config.asset_id) == (None, {}, asset_id)
         with pytest.raises(ValueError, match=f"--data.repo-ids lists that are under HF_LEROBOT_HOME \\({tmp_path}\\)"):
             _data_loader.create_torch_dataset(data_config, 3, configs[name].model)
+
+
+def test_a_rena_config_refuses_episodes_on_its_base_config(tmp_path):
+    factory = _config.LeRobotRenaDataConfig(repo_ids=("lab/a_ch",), base_config=_config.DataConfig(episodes=[0]))
+    with pytest.raises(ValueError, match="selects episodes per repo"):
+        factory.create(tmp_path, _pi0_config.Pi0Config(pi05=True))

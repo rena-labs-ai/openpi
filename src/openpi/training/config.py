@@ -425,6 +425,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
 
         if "no_skills" in self.allow_findings:
             raise ValueError("a recording without skills is never trained on: no_skills cannot be allowed")
+        if self.base_config is not None and self.base_config.episodes is not None:
+            raise ValueError("a Rena config selects episodes per repo: base_config.episodes cannot be set")
         targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
         tasks = self.tasks if targets else {}
         labels = {repo: HF_LEROBOT_HOME / repo / "meta/autolabel.jsonl" for repo in self.repo_ids}
