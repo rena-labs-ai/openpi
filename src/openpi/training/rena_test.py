@@ -262,3 +262,5 @@ def test_the_rena_configs_build_without_their_repos_as_a_serving_host_does(tmp_p
     ):
         data_config = configs[name].data.create(tmp_path, configs[name].model)
         assert (data_config.repo_id, data_config.repo_episodes, data_config.asset_id) == (None, {}, asset_id)
+        with pytest.raises(ValueError, match=f"--data.repo-ids lists that are under HF_LEROBOT_HOME \\({tmp_path}\\)"):
+            _data_loader.create_torch_dataset(data_config, 3, configs[name].model)

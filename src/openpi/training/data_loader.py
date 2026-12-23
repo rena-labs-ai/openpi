@@ -13,6 +13,7 @@ import numpy as np
 import torch
 
 import openpi.models.model as _model
+import openpi.policies.rena_policy as rena_policy
 import openpi.training.config as _config
 from openpi.training.droid_rlds_dataset import DroidRldsDataset
 import openpi.training.vl_data as _vl_data
@@ -165,6 +166,13 @@ def create_torch_dataset(
         )
     repo_id = data_config.repo_id
     if repo_id is None:
+        if any(isinstance(t, rena_policy.RepoPrompts) for t in data_config.repack_transforms.inputs):
+            from lerobot.common.constants import HF_LEROBOT_HOME
+
+            raise ValueError(
+                "Repo ID is not set: a Rena config trains on the repos --data.repo-ids lists that are under "
+                f"HF_LEROBOT_HOME ({HF_LEROBOT_HOME})"
+            )
         raise ValueError("Repo ID is not set. Cannot create dataset.")
     if repo_id == "fake":
         return FakeDataset(model_config, num_samples=1024)
