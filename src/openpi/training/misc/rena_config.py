@@ -1,5 +1,7 @@
 """Rena configs: pi0.5 fine-tuned on rena-autolabel's datasets, co-trained for grounding."""
 
+import dataclasses
+import os
 from typing import TYPE_CHECKING
 
 from autolabel_prompts import Mix
@@ -111,8 +113,30 @@ def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
     )
 
 
+def _rena_grounding_ch(name: str, *, lora: bool = False) -> "TrainConfig":
+    """The v6 grounding recipe on rena-training's per-robot _ch datasets: the repos OPENPI_RENA_REPO_IDS lists
+    (whitespace-separated, under HF_LEROBOT_HOME) or --data.repo-ids, each trained on its episodes that have a line in
+    its meta/autolabel.jsonl. Without either it builds for serving only. Its norm stats are kept under asset id rena_ch.
+
+    Its 41k steps are v6's epoch: a run on more or fewer frames sets --num-train-steps and --lr-schedule.decay-steps."""
+    from openpi.training.config import AssetsConfig
+
+    config = _rena_grounding(name, lora=lora)
+    return dataclasses.replace(
+        config,
+        data=dataclasses.replace(
+            config.data,
+            repo_id=None,
+            repo_ids=tuple(os.environ.get("OPENPI_RENA_REPO_IDS", "").split()),
+            assets=AssetsConfig(asset_id="rena_ch"),
+        ),
+    )
+
+
 def get_rena_configs():
     return [
         _rena_grounding("pi05_rena_cotrain_grounding_mv_picktail_v6"),
         _rena_grounding("pi05_rena_cotrain_grounding_mv_picktail_v6_lora", lora=True),
+        _rena_grounding_ch("pi05_rena_grounding_ch"),
+        _rena_grounding_ch("pi05_rena_grounding_ch_lora", lora=True),
     ]

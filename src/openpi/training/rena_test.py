@@ -13,6 +13,7 @@ from openpi.policies import rena_policy
 from openpi.shared import normalize as _normalize
 from openpi.training import config as _config
 from openpi.training import data_loader as _data_loader
+from openpi.training.misc import rena_config
 
 MASK = _transforms.make_bool_mask(6, -1)
 
@@ -169,3 +170,22 @@ def test_ch_repos_that_share_an_episode_index_keep_their_own_labels(tmp_path, mo
         *[(1, "pick green cup")] * 4,
     ]
 
+
+def test_the_ch_grounding_configs_are_v6s_recipe_on_the_repos_the_run_lists(monkeypatch):
+    monkeypatch.setenv("OPENPI_RENA_REPO_IDS", "deployment/r1_ch  lab/a_ch")
+    configs = {c.name: c for c in rena_config.get_rena_configs()}
+    for suffix in ("", "_lora"):
+        v6, ch = (
+            configs[f"pi05_rena_cotrain_grounding_mv_picktail_v6{suffix}"],
+            configs[f"pi05_rena_grounding_ch{suffix}"],
+        )
+        assert ch.data.repo_ids == ("deployment/r1_ch", "lab/a_ch")
+        data = dataclasses.replace(ch.data, repo_id=v6.data.repo_id, repo_ids=(), assets=v6.data.assets)
+        assert dataclasses.replace(ch, name=v6.name, data=data) == v6
+
+
+def test_the_ch_grounding_config_builds_without_repos_as_a_serving_host_does(tmp_path, monkeypatch):
+    monkeypatch.delenv("OPENPI_RENA_REPO_IDS", raising=False)
+    config = next(c for c in rena_config.get_rena_configs() if c.name == "pi05_rena_grounding_ch")
+    data_config = config.data.create(tmp_path, config.model)
+    assert (data_config.repo_id, data_config.repo_episodes, data_config.asset_id) == (None, {}, "rena_ch")
