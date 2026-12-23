@@ -415,6 +415,9 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     # meta/autolabel.jsonl. Episodes without a label in it are left out.
     repo_id: str | None = None
     repo_ids: Sequence[str] = ()
+    # With repo_ids, an episode is trained on only when each of its record's findings (rena-autolabel's join_argus.py)
+    # is of these kinds, as write_dataset.py --allow-finding selects recordings; never no_skills.
+    allow_findings: Sequence[str] = ()
 
     @property
     def dataset_dir(self) -> pathlib.Path:
@@ -455,12 +458,18 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         if self.repo_id is None:
             from lerobot.common.constants import HF_LEROBOT_HOME
 
+            if "no_skills" in self.allow_findings:
+                raise ValueError("a recording without skills is never trained on: no_skills cannot be allowed")
+
             labels = {repo: HF_LEROBOT_HOME / repo / "meta/autolabel.jsonl" for repo in self.repo_ids}
             for repo, path in labels.items():
                 if not path.exists():
                     logging.warning(f"{repo} has no meta/autolabel.jsonl: none of its episodes are trained on")
             repo_episodes = {
-                repo: sorted(rena_split(path)["train"]) if path.exists() else [] for repo, path in labels.items()
+                repo: sorted(rena_split(path)["train"] & rena_selected(path, self.allow_findings))
+                if path.exists()
+                else []
+                for repo, path in labels.items()
             }
             prompt = rena_policy.RepoPrompts({repo: prompter(path) for repo, path in labels.items()})
             keys["repo_id"] = "repo_id"
@@ -507,6 +516,12 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             vl_weights=self.vl_weights,
             vl_overlay=self.vl_overlay if targets else 0.0,
         )
+
+
+def rena_selected(labels_path: pathlib.Path | str, allowed: Sequence[str] = ()) -> set[int]:
+    """The episodes rena-autolabel's write_dataset.py would write: those whose findings are all of the allowed kinds."""
+    records = map(json.loads, pathlib.Path(labels_path).read_text().splitlines())
+    return {rec["episode_index"] for rec in records if all(f["kind"] in allowed for f in rec["findings"])}
 
 
 def rena_split(labels_path: pathlib.Path | str) -> dict[str, set[int]]:

@@ -103,8 +103,8 @@ def test_a_rena_config_builds_without_its_labels_as_a_serving_host_does(tmp_path
         prompter({"episode_index": 0, "frame_index": 0, "prompt": "pick toy"})
 
 
-def _lerobot_repo(home, repo_id, episodes, labels):
-    """A LeRobot repo under home of four-frame episodes whose LeRobot task is "pick cube", labelled by labels."""
+def _lerobot_repo(home, repo_id, episodes, labels, frames=4):
+    """A LeRobot repo under home of episodes whose LeRobot task is "pick cube", labelled by labels."""
     cams = [f"observation.images.{cam}" for cam in rena_policy.CAMERAS.values()]
     vec = {"dtype": "float32", "shape": (7,), "names": None}
     features = {
@@ -115,7 +115,7 @@ def _lerobot_repo(home, repo_id, episodes, labels):
     }
     dataset = LeRobotDataset.create(repo_id, fps=10, root=home / repo_id, features=features, use_videos=False)
     for _ in range(episodes):
-        for _ in range(4):
+        for _ in range(frames):
             dataset.add_frame(
                 {
                     "observation.state": np.zeros(7, np.float32),
@@ -129,23 +129,25 @@ def _lerobot_repo(home, repo_id, episodes, labels):
     (home / repo_id / "meta/autolabel.jsonl").write_text("\n".join(json.dumps(rec) for rec in labels))
 
 
-def _picks(episode, source_key, obj):
+def _picks(episode, source_key, obj, *findings):
     return {
         "episode_index": episode,
         "source_key": source_key,
         "instruction": f"pick {obj}",
         "fps": 10,
         "skills": [{"name": "pick", "start": 0, "object": obj}],
+        "findings": [{"kind": kind} for kind in findings],
     }
 
 
-def _ch_samples(home, *repo_ids):
+def _ch_samples(home, *repo_ids, allow_findings=()):
     """Each frame the repos give training, as the Rena repack transforms prompt it from the task alone."""
     model = _pi0_config.Pi0Config(pi05=True)
     factory = _config.LeRobotRenaDataConfig(
         repo_ids=repo_ids,
         base_config=_config.DataConfig(prompt_from_task=True),
         prompt_mix=Mix(task=1.0, skill=0.0, boxes=0.0),
+        allow_findings=allow_findings,
     )
     data_config = factory.create(home / "assets", model)
     dataset = _data_loader.create_torch_dataset(data_config, 3, model)
@@ -160,6 +162,20 @@ def test_a_ch_repo_trains_only_its_episodes_with_a_label(tmp_path, monkeypatch):
     assert _ch_samples(tmp_path, "deployment/r1_ch") == [(0, "pick red cube")] * 4
 
 
+def test_a_ch_repo_trains_a_recording_with_findings_only_when_the_config_allows_each_kind(tmp_path, monkeypatch):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
+    labels = [
+        _picks(0, "robot/a:1", "red cube"),
+        _picks(1, "robot/a:2", "blue ball", "no_target"),
+        _picks(2, "robot/b:1", "green cup", "no_target", "argus_outcome"),
+    ]
+    _lerobot_repo(tmp_path, "deployment/r1_ch", 3, labels)
+    assert {e for e, _ in _ch_samples(tmp_path, "deployment/r1_ch")} == {0}
+    assert {e for e, _ in _ch_samples(tmp_path, "deployment/r1_ch", allow_findings=("no_target",))} == {0, 1}
+    with pytest.raises(ValueError, match="no_skills"):
+        _ch_samples(tmp_path, "deployment/r1_ch", allow_findings=("no_skills",))
+
+
 def test_ch_repos_that_share_an_episode_index_keep_their_own_labels(tmp_path, monkeypatch):
     monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
     _lerobot_repo(tmp_path, "lab/a_ch", 1, [_picks(0, "robot/a:1", "red cube")])
@@ -169,6 +185,56 @@ def test_ch_repos_that_share_an_episode_index_keep_their_own_labels(tmp_path, mo
         *[(0, "pick blue ball")] * 4,
         *[(1, "pick green cup")] * 4,
     ]
+
+
+def _pick_cut():
+    """A recording's first _ch output cut at its pick, as rena-training's processor writes it: the place skill and its
+    tracks clipped to the cut's last frame."""
+    box = [{"box": [0.25, 0.25, 0.5, 0.5]}]
+    pick = {cam: {"frames": [0, 10, 20], "labels": box * 3} for cam in rena_policy.CAMERAS.values()}
+    place = {cam: {"frames": [30], "labels": box} for cam in rena_policy.CAMERAS.values()}
+    skill = {"object": "red cube", "ref_frame": 0}
+    return {
+        "episode_index": 0,
+        "source_episode_index": 7,
+        "source_key": "robot/a:1",
+        "instruction": "pick red cube and place in bowl",
+        "fps": 10,
+        "n_frames": 40,
+        "image_sizes": {cam: [8, 8] for cam in rena_policy.CAMERAS.values()},
+        "skills": [
+            skill
+            | {"name": "pick", "start": 0, "end": 20, "done": 20, "goal": {"frame": 20}, "track": pick, "deploy": pick},
+            skill
+            | {
+                "name": "place",
+                "container": "bowl",
+                "start": 24,
+                "end": 39,
+                "done": 39,
+                "goal": {"frame": 39},
+                "track": place,
+                "deploy": place,
+            },
+        ],
+        "findings": [],
+        "cut": {"src_start_frame": 100, "src_end_frame": 139, "kind": "pick"},
+    }
+
+
+def test_the_ch_config_prompts_every_frame_of_a_pick_cut_whose_place_is_clipped(tmp_path, monkeypatch):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
+    monkeypatch.setenv("OPENPI_RENA_REPO_IDS", "deployment/r1_ch")
+    _lerobot_repo(tmp_path, "deployment/r1_ch", 1, [_pick_cut()], frames=40)
+    (tmp_path / "deployment/r1_ch/meta" / rena_config.GROUNDING_INVENTORY).write_text("")
+    config = next(c for c in rena_config.get_rena_configs() if c.name == "pi05_rena_grounding_ch")
+    data_config = config.data.create(tmp_path / "assets", config.model)
+    dataset = _data_loader.create_torch_dataset(data_config, config.model.action_horizon, config.model)
+    samples = [dataset[i] for i in range(len(dataset))]
+    repack = _transforms.compose(data_config.repack_transforms.inputs)
+    prompts = [repack(sample)["prompt"] for _ in range(20) for sample in samples]
+    assert len(prompts) == 800
+    assert {"pick", "place"} <= {p.split()[0] for p in prompts}
 
 
 def test_the_ch_grounding_configs_are_v6s_recipe_on_the_repos_the_run_lists(monkeypatch):

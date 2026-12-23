@@ -116,7 +116,8 @@ def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
 def _rena_grounding_ch(name: str, *, lora: bool = False) -> "TrainConfig":
     """The v6 grounding recipe on rena-training's per-robot _ch datasets: the repos OPENPI_RENA_REPO_IDS lists
     (whitespace-separated, under HF_LEROBOT_HOME) or --data.repo-ids, each trained on its episodes that have a line in
-    its meta/autolabel.jsonl. Without either it builds for serving only. Its norm stats are kept under asset id rena_ch.
+    its meta/autolabel.jsonl with no finding outside --data.allow-findings. Without a list it builds for serving only.
+    Its norm stats are kept under asset id rena_ch.
 
     Its 41k steps are v6's epoch: a run on more or fewer frames sets --num-train-steps and --lr-schedule.decay-steps."""
     from openpi.training.config import AssetsConfig

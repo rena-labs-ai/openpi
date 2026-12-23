@@ -44,7 +44,7 @@ def test_a_config_of_several_repos_takes_stats_over_each_repos_labelled_episodes
             pd.DataFrame({"observation.state": zeros, "action": zeros}).to_parquet(path)
         (tmp_path / repo / "meta").mkdir()
         (tmp_path / repo / "meta/autolabel.jsonl").write_text(
-            json.dumps({"episode_index": 1, "source_key": source_key})
+            json.dumps({"episode_index": 1, "source_key": source_key, "findings": []})
         )
     config = _config.TrainConfig(
         name="ch",
