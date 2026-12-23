@@ -373,9 +373,6 @@ class AutolabelPrompt(transforms.DataTransformFn):
 
 @dataclasses.dataclass(frozen=True)
 class RepoPrompts(transforms.DataTransformFn):
-    """AutolabelPrompt for a sample of several LeRobot repos (DataConfig.repo_episodes): its repo_id picks the
-    repo's own prompter, so repos that share an episode index never share its labels."""
-
     prompts: Mapping[str, AutolabelPrompt]
 
     def __call__(self, data: dict) -> dict:

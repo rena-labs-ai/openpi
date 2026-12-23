@@ -1,6 +1,5 @@
 """Rena configs: pi0.5 fine-tuned on rena-autolabel's datasets, co-trained for grounding."""
 
-import dataclasses
 import os
 from typing import TYPE_CHECKING
 
@@ -42,7 +41,13 @@ GROUNDING_TASKS = {"overlay": 0.04, "swap": 0.78, "detect": 0.18}
 GROUNDING_INVENTORY = "inventory_views.jsonl"
 
 
-def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
+def _rena_grounding(
+    name: str,
+    *,
+    lora: bool = False,
+    repo_ids: tuple[str, ...] = ("rena/rena_autolabel_v6_interp",),
+    asset_id: str = "rena/rena_autolabel_v6_interp",
+) -> "TrainConfig":
     """Fine-tuning of pi0.5 on rena-autolabel's dataset with the stage head as rena-training trains it, co-trained for
     grounding: the backbone also learns the frames' annotations and the vision-language datasets' answers while the
     flow loss trains it too, at TRI's weight. The state is in the prompt, left out of a fifth of training prompts;
@@ -55,13 +60,15 @@ def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
     by PANTHEON_WEIGHTS, a quarter its subtask set and three quarters its dense boxes), RoboRefIt and our dense boxes on
     all three cameras (vl/dense_rena_mv) 20% each, RoboPoint objects and RefCOCO 10% each.
 
-    The dataset is rena_autolabel_v6_interp. A pick-and-place recording's pick prompt is as production's pick
+    The dataset is rena_autolabel_v6_interp; the _ch configs train on the repos OPENPI_RENA_REPO_IDS lists, with their norm
+    stats under asset id rena_ch. A pick-and-place recording's pick prompt is as production's pick
     episodes train it, running a second past pick done with its action chunks held there. 41k steps are an epoch:
     1,163,834 training frames and their tenth of VL samples, 32 a batch.
 
     lora: the Gemma backbone trains through rank-32 LoRA at ten times the learning rate, the vision encoder, action
     expert and heads in full."""
     # Import here to avoid circular imports.
+    from openpi.training.config import AssetsConfig
     from openpi.training.config import DataConfig
     from openpi.training.config import LeRobotRenaDataConfig
     from openpi.training.config import TrainConfig
@@ -86,7 +93,8 @@ def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
         model=model,
         freeze_filter=model.get_freeze_filter() if lora else nnx.Nothing(),
         data=LeRobotRenaDataConfig(
-            repo_id="rena/rena_autolabel_v6_interp",
+            repo_ids=repo_ids,
+            assets=AssetsConfig(asset_id=asset_id),
             base_config=DataConfig(prompt_from_task=True),
             state_dropout=0.2,
             vl_datasets=tuple(vl),
@@ -113,31 +121,13 @@ def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
     )
 
 
-def _rena_grounding_ch(name: str, *, lora: bool = False) -> "TrainConfig":
-    """The v6 grounding recipe on rena-training's per-robot _ch datasets: the repos OPENPI_RENA_REPO_IDS lists
-    (whitespace-separated, under HF_LEROBOT_HOME) or --data.repo-ids, each trained on its episodes that have a line in
-    its meta/autolabel.jsonl with no finding outside --data.allow-findings. Without a list it builds for serving only.
-    Its norm stats are kept under asset id rena_ch.
-
-    Its 41k steps are v6's epoch: a run on more or fewer frames sets --num-train-steps and --lr-schedule.decay-steps."""
-    from openpi.training.config import AssetsConfig
-
-    config = _rena_grounding(name, lora=lora)
-    return dataclasses.replace(
-        config,
-        data=dataclasses.replace(
-            config.data,
-            repo_id=None,
-            repo_ids=tuple(os.environ.get("OPENPI_RENA_REPO_IDS", "").split()),
-            assets=AssetsConfig(asset_id="rena_ch"),
-        ),
-    )
+_CH_REPO_IDS = tuple(os.environ.get("OPENPI_RENA_REPO_IDS", "").split())
 
 
 def get_rena_configs():
     return [
         _rena_grounding("pi05_rena_cotrain_grounding_mv_picktail_v6"),
         _rena_grounding("pi05_rena_cotrain_grounding_mv_picktail_v6_lora", lora=True),
-        _rena_grounding_ch("pi05_rena_grounding_ch"),
-        _rena_grounding_ch("pi05_rena_grounding_ch_lora", lora=True),
+        _rena_grounding("pi05_rena_grounding_ch", repo_ids=_CH_REPO_IDS, asset_id="rena_ch"),
+        _rena_grounding("pi05_rena_grounding_ch_lora", lora=True, repo_ids=_CH_REPO_IDS, asset_id="rena_ch"),
     ]

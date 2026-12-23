@@ -64,20 +64,6 @@ def test_rena_split_holds_out_about_one_in_twenty_recordings_by_source_key(tmp_p
     assert {i - 5000 for i in _config.rena_split(labels)["holdout"]} == split["holdout"]
 
 
-def test_base_config_episodes_narrow_the_rena_train_split(tmp_path):
-    (tmp_path / "meta").mkdir()
-    (tmp_path / "meta/autolabel.jsonl").write_text(
-        "\n".join(json.dumps({"episode_index": i, "source_key": f"robot/task/ep_{i}"}) for i in range(200))
-    )
-    split = _config.rena_split(tmp_path / "meta/autolabel.jsonl")
-    held = min(split["holdout"])
-    factory = _config.LeRobotRenaDataConfig(
-        repo_id="rena/x", base_config=_config.DataConfig(root=str(tmp_path), episodes=[0, 1, 2, held])
-    )
-    data_config = factory.create(tmp_path / "assets", _pi0_config.Pi0Config(pi05=True))
-    assert data_config.episodes == sorted({0, 1, 2} & split["train"])
-
-
 def test_a_masked_out_grounded_image_changes_no_flow_loss():
     config = _pi0_config.Pi0Config(pi05=True, paligemma_variant="dummy", action_expert_variant="dummy", dtype="float32")
     model = config.create(jax.random.key(0))
@@ -91,20 +77,7 @@ def test_a_masked_out_grounded_image_changes_no_flow_loss():
     )
 
 
-def test_a_rena_config_builds_without_its_labels_as_a_serving_host_does(tmp_path):
-    factory = _config.LeRobotRenaDataConfig(
-        repo_id="rena/absent", base_config=_config.DataConfig(prompt_from_task=True, root=str(tmp_path))
-    )
-    assert factory.dataset_dir == tmp_path
-    data_config = factory.create(tmp_path / "assets", _pi0_config.Pi0Config(pi05=True))
-    assert data_config.episodes is None
-    prompter = next(t for t in data_config.repack_transforms.inputs if isinstance(t, rena_policy.AutolabelPrompt))
-    with pytest.raises(FileNotFoundError):
-        prompter({"episode_index": 0, "frame_index": 0, "prompt": "pick toy"})
-
-
 def _lerobot_repo(home, repo_id, episodes, labels, frames=4):
-    """A LeRobot repo under home of episodes whose LeRobot task is "pick cube", labelled by labels."""
     cams = [f"observation.images.{cam}" for cam in rena_policy.CAMERAS.values()]
     vec = {"dtype": "float32", "shape": (7,), "names": None}
     features = {
@@ -141,7 +114,6 @@ def _picks(episode, source_key, obj, *findings):
 
 
 def _ch_samples(home, *repo_ids, allow_findings=()):
-    """Each frame the repos give training, as the Rena repack transforms prompt it from the task alone."""
     model = _pi0_config.Pi0Config(pi05=True)
     factory = _config.LeRobotRenaDataConfig(
         repo_ids=repo_ids,
@@ -157,7 +129,6 @@ def _ch_samples(home, *repo_ids, allow_findings=()):
 
 def test_a_ch_repo_trains_only_its_episodes_with_a_label(tmp_path, monkeypatch):
     monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
-    # episode 0 is a recording's first cut, 1 and 2 its pick and place cuts, 3 a recording without labels
     _lerobot_repo(tmp_path, "deployment/r1_ch", 4, [_picks(0, "robot/a:1", "red cube")])
     assert _ch_samples(tmp_path, "deployment/r1_ch") == [(0, "pick red cube")] * 4
 
@@ -188,8 +159,6 @@ def test_ch_repos_that_share_an_episode_index_keep_their_own_labels(tmp_path, mo
 
 
 def _pick_cut():
-    """A recording's first _ch output cut at its pick, as rena-training's processor writes it: the place skill and its
-    tracks clipped to the cut's last frame."""
     box = [{"box": [0.25, 0.25, 0.5, 0.5]}]
     pick = {cam: {"frames": [0, 10, 20], "labels": box * 3} for cam in rena_policy.CAMERAS.values()}
     place = {cam: {"frames": [30], "labels": box} for cam in rena_policy.CAMERAS.values()}
@@ -224,10 +193,10 @@ def _pick_cut():
 
 def test_the_ch_config_prompts_every_frame_of_a_pick_cut_whose_place_is_clipped(tmp_path, monkeypatch):
     monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
-    monkeypatch.setenv("OPENPI_RENA_REPO_IDS", "deployment/r1_ch")
     _lerobot_repo(tmp_path, "deployment/r1_ch", 1, [_pick_cut()], frames=40)
     (tmp_path / "deployment/r1_ch/meta" / rena_config.GROUNDING_INVENTORY).write_text("")
     config = next(c for c in rena_config.get_rena_configs() if c.name == "pi05_rena_grounding_ch")
+    config = dataclasses.replace(config, data=dataclasses.replace(config.data, repo_ids=("deployment/r1_ch",)))
     data_config = config.data.create(tmp_path / "assets", config.model)
     dataset = _data_loader.create_torch_dataset(data_config, config.model.action_horizon, config.model)
     samples = [dataset[i] for i in range(len(dataset))]
@@ -237,21 +206,12 @@ def test_the_ch_config_prompts_every_frame_of_a_pick_cut_whose_place_is_clipped(
     assert {"pick", "place"} <= {p.split()[0] for p in prompts}
 
 
-def test_the_ch_grounding_configs_are_v6s_recipe_on_the_repos_the_run_lists(monkeypatch):
-    monkeypatch.setenv("OPENPI_RENA_REPO_IDS", "deployment/r1_ch  lab/a_ch")
+def test_the_rena_configs_build_without_their_repos_as_a_serving_host_does(tmp_path, monkeypatch):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
     configs = {c.name: c for c in rena_config.get_rena_configs()}
-    for suffix in ("", "_lora"):
-        v6, ch = (
-            configs[f"pi05_rena_cotrain_grounding_mv_picktail_v6{suffix}"],
-            configs[f"pi05_rena_grounding_ch{suffix}"],
-        )
-        assert ch.data.repo_ids == ("deployment/r1_ch", "lab/a_ch")
-        data = dataclasses.replace(ch.data, repo_id=v6.data.repo_id, repo_ids=(), assets=v6.data.assets)
-        assert dataclasses.replace(ch, name=v6.name, data=data) == v6
-
-
-def test_the_ch_grounding_config_builds_without_repos_as_a_serving_host_does(tmp_path, monkeypatch):
-    monkeypatch.delenv("OPENPI_RENA_REPO_IDS", raising=False)
-    config = next(c for c in rena_config.get_rena_configs() if c.name == "pi05_rena_grounding_ch")
-    data_config = config.data.create(tmp_path, config.model)
-    assert (data_config.repo_id, data_config.repo_episodes, data_config.asset_id) == (None, {}, "rena_ch")
+    for name, asset_id in (
+        ("pi05_rena_cotrain_grounding_mv_picktail_v6", "rena/rena_autolabel_v6_interp"),
+        ("pi05_rena_grounding_ch", "rena_ch"),
+    ):
+        data_config = configs[name].data.create(tmp_path, configs[name].model)
+        assert (data_config.repo_id, data_config.repo_episodes, data_config.asset_id) == (None, {}, asset_id)

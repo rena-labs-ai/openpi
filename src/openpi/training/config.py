@@ -72,8 +72,8 @@ class DataConfig:
     repo_id: str | None = None
     # List of episode indices to include. If None, all episodes are used.
     episodes: Sequence[int] | None = None
-    # In place of repo_id: several LeRobot repos under HF_LEROBOT_HOME read as one dataset, each with the episodes
-    # to include. Their samples carry the repo_id they came from.
+    # In place of repo_id: LeRobot repos under HF_LEROBOT_HOME read as one dataset, each with the episodes to include.
+    # Their samples carry the repo_id they came from.
     repo_episodes: Mapping[str, Sequence[int]] = dataclasses.field(default_factory=dict)
     # Local root directory for the dataset. If set, loads from disk instead of HF Hub.
     root: str | None = None
@@ -385,10 +385,10 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
 
 @dataclasses.dataclass(frozen=True)
 class LeRobotRenaDataConfig(DataConfigFactory):
-    """A dataset rena-autolabel wrote (autolabel/write_dataset.py): renav2 recordings with their labels in
-    meta/autolabel.jsonl, which give each frame's prompt (rena_policy.AutolabelPrompt), trained on rena_split's train
-    part; or, with repo_ids in place of repo_id, several such datasets, each prompted from its own labels. Actions are
-    absolute joint targets in the data and, for the model, deltas from the joint targets commanded the step before
+    """Datasets rena-autolabel wrote (autolabel/write_dataset.py) or rena-training's processor cut into _ch repos:
+    LeRobot repos under HF_LEROBOT_HOME of renav2 recordings with their labels in meta/autolabel.jsonl, each prompted
+    from its own labels (rena_policy.AutolabelPrompt), trained on rena_split's train part. Actions are absolute joint
+    targets in the data and, for the model, deltas from the joint targets commanded the step before
     (rena_policy.AnchorOnCommand), the gripper absolute, normalised per step of the chunk with the stats
     scripts/compute_rena_norm_stats.py writes."""
 
@@ -411,40 +411,52 @@ class LeRobotRenaDataConfig(DataConfigFactory):
     prompt_mix: Mix | None = None
     box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
     action_sequence_keys: Sequence[str] = ("action",)
-    # None trains on repo_ids instead: the LeRobot repos under HF_LEROBOT_HOME, each with its own
-    # meta/autolabel.jsonl. Episodes without a label in it are left out.
-    repo_id: str | None = None
+    # repo_ids replaces it.
+    repo_id: tyro.conf.Suppress[str | None] = None
+    # The LeRobot repos under HF_LEROBOT_HOME. Episodes without a label in their repo's meta/autolabel.jsonl are left
+    # out.
     repo_ids: Sequence[str] = ()
-    # With repo_ids, an episode is trained on only when each of its record's findings (rena-autolabel's join_argus.py)
-    # is of these kinds, as write_dataset.py --allow-finding selects recordings; never no_skills.
+    # An episode is trained on only when each of its record's findings (rena-autolabel's join_argus.py) is of these
+    # kinds, as write_dataset.py --allow-finding selects recordings; never no_skills.
     allow_findings: Sequence[str] = ()
-
-    @property
-    def dataset_dir(self) -> pathlib.Path:
-        """Where the dataset is read from: base_config's root when it sets one, else LeRobot's cache."""
-        from lerobot.common.constants import HF_LEROBOT_HOME
-
-        root = self.base_config.root if self.base_config else None
-        return pathlib.Path(root) if root else HF_LEROBOT_HOME / self.repo_id
 
     @override
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
-        targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
+        from lerobot.common.constants import HF_LEROBOT_HOME
 
-        def prompter(labels: pathlib.Path) -> rena_policy.AutolabelPrompt:
-            return rena_policy.AutolabelPrompt(
-                str(labels),
+        if "no_skills" in self.allow_findings:
+            raise ValueError("a recording without skills is never trained on: no_skills cannot be allowed")
+        targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
+        tasks = self.tasks if targets else {}
+        labels = {repo: HF_LEROBOT_HOME / repo / "meta/autolabel.jsonl" for repo in self.repo_ids}
+        repo_episodes = {}
+        # A serving host builds this config with none of its repos there, or none listed.
+        if any((HF_LEROBOT_HOME / repo).exists() for repo in self.repo_ids):
+            for repo, path in labels.items():
+                episodes = (
+                    sorted(rena_split(path)["train"] & rena_selected(path, self.allow_findings))
+                    if path.exists()
+                    else []
+                )
+                if episodes:
+                    repo_episodes[repo] = episodes
+                else:
+                    logging.warning(f"{repo} has no labelled train episode in meta/autolabel.jsonl: none is trained on")
+        prompts = {
+            repo: rena_policy.AutolabelPrompt(
+                str(labels[repo]),
                 state_dropout=self.state_dropout,
                 annotate=targets,
                 state_in_prompt=model_config.discrete_state_input,
-                tasks=self.tasks if targets else {},
+                tasks=tasks,
                 inventory=self.inventory,
                 prompt_mix=self.prompt_mix,
                 box_dropout=self.box_dropout,
                 pick_tail_s=self.pick_tail_s,
                 action_lookback=1,
             )
-
+            for repo in repo_episodes
+        }
         keys = {
             **{f"observation.images.{cam}": f"observation.images.{cam}" for cam in rena_policy.CAMERAS.values()},
             "observation.state": "observation.state",
@@ -453,42 +465,12 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             "task_stage": "observation.task_stage",
             "episode_index": "episode_index",
             "frame_index": "frame_index",
+            "repo_id": "repo_id",
         }
-        repo_episodes = {}
-        if self.repo_id is None:
-            from lerobot.common.constants import HF_LEROBOT_HOME
-
-            if "no_skills" in self.allow_findings:
-                raise ValueError("a recording without skills is never trained on: no_skills cannot be allowed")
-
-            labels = {repo: HF_LEROBOT_HOME / repo / "meta/autolabel.jsonl" for repo in self.repo_ids}
-            for repo, path in labels.items():
-                if not path.exists():
-                    logging.warning(f"{repo} has no meta/autolabel.jsonl: none of its episodes are trained on")
-            repo_episodes = {
-                repo: sorted(rena_split(path)["train"] & rena_selected(path, self.allow_findings))
-                if path.exists()
-                else []
-                for repo, path in labels.items()
-            }
-            prompt = rena_policy.RepoPrompts({repo: prompter(path) for repo, path in labels.items()})
-            keys["repo_id"] = "repo_id"
-            episodes = None
-        else:
-            if self.repo_ids:
-                raise ValueError(f"repo_ids {list(self.repo_ids)} replace repo_id {self.repo_id}: set only one")
-            labels = self.dataset_dir / "meta/autolabel.jsonl"
-            # A serving host builds this config without the dataset; training without the labels fails at its first
-            # prompt.
-            split = rena_split(labels) if labels.exists() else None
-            episodes = None if split is None else split["train"]
-            prompt = prompter(labels)
         repack_transform = _transforms.Group(
-            inputs=[_transforms.RepackTransform(keys), prompt, rena_policy.SplitPrevAction()]
+            inputs=[_transforms.RepackTransform(keys), rena_policy.RepoPrompts(prompts), rena_policy.SplitPrevAction()]
         )
         base = self.create_base_config(assets_dirs, model_config)
-        if episodes is not None and base.episodes is not None:
-            episodes &= set(base.episodes)
         if base.norm_stats is not None and base.norm_stats["actions"].q01.ndim != 2:
             raise ValueError(
                 f"{base.asset_id}'s action norm stats are not per step: run scripts/compute_rena_norm_stats.py"
@@ -508,7 +490,6 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             data_transforms=data_transforms,
             model_transforms=ModelTransformFactory()(model_config),
             action_sequence_keys=self.action_sequence_keys,
-            episodes=base.episodes if episodes is None else sorted(episodes),
             repo_episodes=repo_episodes,
             action_lookback=1,
             vl_datasets=self.vl_datasets,
@@ -521,7 +502,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
 def rena_selected(labels_path: pathlib.Path | str, allowed: Sequence[str] = ()) -> set[int]:
     """The episodes rena-autolabel's write_dataset.py would write: those whose findings are all of the allowed kinds."""
     records = map(json.loads, pathlib.Path(labels_path).read_text().splitlines())
-    return {rec["episode_index"] for rec in records if all(f["kind"] in allowed for f in rec["findings"])}
+    # Records written before findings existed (v6) carry none.
+    return {rec["episode_index"] for rec in records if all(f["kind"] in allowed for f in rec.get("findings", ()))}
 
 
 def rena_split(labels_path: pathlib.Path | str) -> dict[str, set[int]]:

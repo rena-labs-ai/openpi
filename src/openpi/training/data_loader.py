@@ -161,7 +161,6 @@ def create_torch_dataset(
                     [_WithRepoId(repo)],
                 )
                 for repo, episodes in data_config.repo_episodes.items()
-                if episodes
             ]
         )
     repo_id = data_config.repo_id

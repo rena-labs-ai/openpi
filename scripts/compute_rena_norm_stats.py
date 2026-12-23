@@ -77,28 +77,23 @@ def compute(config: _config.TrainConfig, data_config: _config.DataConfig, files:
     return {"state": stats(state, 0), "actions": stats(action, 0)}
 
 
-def episode_files(dataset_dir: pathlib.Path, episodes: Sequence[int] | None) -> list[pathlib.Path]:
-    files = sorted((dataset_dir / "data").rglob("episode_*.parquet"))
-    if episodes is None:
-        return files
+def episode_files(repo_dir: pathlib.Path, episodes: Sequence[int]) -> list[pathlib.Path]:
     keep = set(episodes)
-    return [f for f in files if int(f.stem.split("_")[1]) in keep]
+    return [f for f in sorted((repo_dir / "data").rglob("episode_*.parquet")) if int(f.stem.split("_")[1]) in keep]
 
 
 def main(config_name: str, out_dir: pathlib.Path | None = None) -> None:
     config = _config.get_config(config_name)
-    factory = config.data
-    data_config = factory.create(pathlib.Path(tempfile.mkdtemp()), config.model)
-    if data_config.repo_episodes:
-        from lerobot.common.constants import HF_LEROBOT_HOME
+    from lerobot.common.constants import HF_LEROBOT_HOME
 
-        files = [
-            f
-            for repo, episodes in data_config.repo_episodes.items()
-            for f in episode_files(HF_LEROBOT_HOME / repo, episodes)
-        ]
-    else:
-        files = episode_files(factory.dataset_dir, data_config.episodes)
+    data_config = config.data.create(pathlib.Path(tempfile.mkdtemp()), config.model)
+    if not data_config.repo_episodes:
+        raise SystemExit(f"{config.name} lists no repo here with a labelled train episode to take stats over")
+    files = [
+        f
+        for repo, episodes in data_config.repo_episodes.items()
+        for f in episode_files(HF_LEROBOT_HOME / repo, episodes)
+    ]
     cached = download.get_cache_dir() / "rena_norm_stats" / cache_key(config, data_config, files)
     if (cached / "norm_stats.json").exists():
         norm = normalize.load(cached)
