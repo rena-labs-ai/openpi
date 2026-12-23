@@ -56,5 +56,5 @@ def test_a_config_of_several_repos_takes_stats_over_each_repos_labelled_episodes
     )
     compute_rena_norm_stats.main(config)
     assert "2 episodes, 12 frames" in capsys.readouterr().out
-    covered = tmp_path / "assets/ch/x" / compute_rena_norm_stats.COVERED
+    covered = tmp_path / "assets/ch/x" / _config.COVERED
     assert json.loads(covered.read_text()) == {"lab/a_ch": [1], "lab/b_ch": [1]}

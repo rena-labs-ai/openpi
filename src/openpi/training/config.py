@@ -509,6 +509,9 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         )
 
 
+COVERED = "repo_episodes.json"
+
+
 def episodes_with_allowed_findings(labels_path: pathlib.Path | str, allowed: Sequence[str] = ()) -> set[int]:
     records = map(json.loads, pathlib.Path(labels_path).read_text().splitlines())
     return {rec["episode_index"] for rec in records if all(f["kind"] in allowed for f in rec.get("findings", ()))}

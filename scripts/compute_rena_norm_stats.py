@@ -76,9 +76,6 @@ def compute(config: _config.TrainConfig, data_config: _config.DataConfig, files:
     return {"state": stats(state, 0), "actions": stats(action, 0)}
 
 
-COVERED = "repo_episodes.json"
-
-
 def episode_files(repo_dir: pathlib.Path, episodes: Sequence[int]) -> list[pathlib.Path]:
     keep = set(episodes)
     return [f for f in sorted((repo_dir / "data").rglob("episode_*.parquet")) if int(f.stem.split("_")[1]) in keep]
@@ -104,7 +101,7 @@ def main(config: _config.TrainConfig) -> None:
         normalize.save(cached, norm)
     out = config.assets_dirs / data_config.asset_id
     normalize.save(out, norm)
-    (out / COVERED).write_text(json.dumps(data_config.repo_episodes))
+    (out / _config.COVERED).write_text(json.dumps(data_config.repo_episodes))
     print(f"-> {out}")
 
 
