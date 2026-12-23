@@ -60,6 +60,20 @@ def test_rena_split_holds_out_about_one_in_twenty_recordings_by_source_key(tmp_p
     assert {i - 5000 for i in _config.rena_split(labels)["holdout"]} == split["holdout"]
 
 
+def test_base_config_episodes_narrow_the_rena_train_split(tmp_path):
+    (tmp_path / "meta").mkdir()
+    (tmp_path / "meta/autolabel.jsonl").write_text(
+        "\n".join(json.dumps({"episode_index": i, "source_key": f"robot/task/ep_{i}"}) for i in range(200))
+    )
+    split = _config.rena_split(tmp_path / "meta/autolabel.jsonl")
+    held = min(split["holdout"])
+    factory = _config.LeRobotRenaDataConfig(
+        repo_id="rena/x", base_config=_config.DataConfig(root=str(tmp_path), episodes=[0, 1, 2, held])
+    )
+    data_config = factory.create(tmp_path / "assets", _pi0_config.Pi0Config(pi05=True))
+    assert data_config.episodes == sorted({0, 1, 2} & split["train"])
+
+
 def test_a_masked_out_grounded_image_changes_no_flow_loss():
     config = _pi0_config.Pi0Config(pi05=True, paligemma_variant="dummy", action_expert_variant="dummy", dtype="float32")
     model = config.create(jax.random.key(0))
