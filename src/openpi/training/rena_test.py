@@ -78,6 +78,16 @@ def test_a_record_with_a_finding_not_allowed_is_in_neither_split(tmp_path):
     assert _config.rena_split(labels, ("no_target",)) == {"train": {2, 3}, "holdout": {0, 1}}
 
 
+def test_an_excluded_recording_is_in_neither_split(tmp_path):
+    labels = tmp_path / "autolabel.jsonl"
+    held_out, trained = ["robot/a:52", "robot/a:71"], ["robot/a:0", "robot/a:1"]
+    labels.write_text(
+        "\n".join(json.dumps({"episode_index": i, "source_key": k}) for i, k in enumerate(held_out + trained))
+    )
+    data = _config.LeRobotRenaDataConfig(exclude_source_keys=(held_out[1], trained[1]))
+    assert data.split(labels) == {"train": {2}, "holdout": {0}}
+
+
 def test_a_masked_out_grounded_image_changes_no_flow_loss():
     config = _pi0_config.Pi0Config(pi05=True, paligemma_variant="dummy", action_expert_variant="dummy", dtype="float32")
     model = config.create(jax.random.key(0))

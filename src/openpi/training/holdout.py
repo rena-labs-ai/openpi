@@ -88,10 +88,7 @@ def load(
     labels = {repo: pathlib.Path(prompter.labels_path) for repo, prompter in prompts.prompts.items()}
     data_config = dataclasses.replace(
         data_config,
-        repo_episodes={
-            repo: sorted(_config.rena_split(path, config.data.allow_findings)["holdout"])
-            for repo, path in labels.items()
-        },
+        repo_episodes={repo: sorted(config.data.split(path)["holdout"]) for repo, path in labels.items()},
     )
     eval_prompts = rena_policy.RepoPrompts(
         {
