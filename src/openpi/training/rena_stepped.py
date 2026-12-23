@@ -1,6 +1,10 @@
 """Recordings whose arm commands step: the joint targets reach the follower about 12 times a second on a 25 fps
 recording, so each value holds for 1-3 frames and then jumps (renav2 robots recorded since 2026-10-29, as the leader
-reaches the follower over WiFi). The gripper's command is unaffected, and the follower's measured joints stay smooth."""
+reaches the follower over WiFi). The gripper's command is unaffected, and the follower's measured joints stay smooth.
+
+Every deployment robot and the newest lab session also jitter in time: the converter gives each frame the command
+message nearest its capture, so during a steady move a frame's command change runs at 0-3x the trend's (a clean lab
+session keeps 92% of them within 25% of it). smooth() takes most of that out of the training targets."""
 
 import itertools
 import pathlib
@@ -14,6 +18,9 @@ THRESHOLD = 0.75
 # Holds up to this many frames are steps to interpolate across; longer ones may be the arm pausing. Stepped gaps are
 # 1-3 frames 97% of the time.
 MAX_GAP = 4
+# smooth()'s Savitzky-Golay window (frames) and polynomial order: on clean lab sessions it keeps 96% of the peak joint
+# speed and moves the commands by 0.0007 rad RMS; wider windows remove little more jitter and more real motion.
+SMOOTH_WINDOW, SMOOTH_ORDER = 9, 2
 
 
 def _changes(action: np.ndarray) -> np.ndarray:
@@ -40,6 +47,25 @@ def interpolate(action: np.ndarray) -> np.ndarray:
         if 1 < b - a <= MAX_GAP:
             w = (np.arange(b - a) / (b - a))[:, None]
             out[a:b, :6] = (1 - w) * action[a, :6] + w * action[b, :6]
+    return out
+
+
+def smooth(action: np.ndarray) -> np.ndarray:
+    """The joint commands interpolated across holds, then each joint fitted with a Savitzky-Golay filter (a polynomial
+    over SMOOTH_WINDOW frames around each frame, so a ramp or a parabola passes unchanged); the gripper as recorded."""
+    out = interpolate(action)
+    w, half = SMOOTH_WINDOW, SMOOTH_WINDOW // 2
+    if len(out) < w:
+        return out
+    fit = np.linalg.pinv(np.vander(np.arange(-half, half + 1), SMOOTH_ORDER + 1))  # window -> polynomial coefficients
+    at = np.vander(np.arange(-half, half + 1), SMOOTH_ORDER + 1) @ fit  # window -> the fitted value at each position
+    joints = out[:, :6]
+    windows = np.lib.stride_tricks.sliding_window_view(joints, w, axis=0)  # [n - w + 1, 6, w]
+    smoothed = joints.copy()
+    smoothed[half:-half] = windows @ at[half]
+    smoothed[:half] = (at[:half] @ joints[:w])  # the first and last frames from the edge windows' own fits
+    smoothed[-half:] = (at[half + 1 :] @ joints[-w:])
+    out[:, :6] = smoothed
     return out
 
 
