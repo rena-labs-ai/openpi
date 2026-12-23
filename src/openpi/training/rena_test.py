@@ -195,15 +195,34 @@ def test_the_ch_config_prompts_every_frame_of_a_pick_cut_whose_place_is_clipped(
     monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
     _lerobot_repo(tmp_path, "deployment/r1_ch", 1, [_pick_cut()], frames=40)
     (tmp_path / "deployment/r1_ch/meta" / rena_config.GROUNDING_INVENTORY).write_text("")
-    config = next(c for c in rena_config.get_rena_configs() if c.name == "pi05_rena_grounding_ch")
-    config = dataclasses.replace(config, data=dataclasses.replace(config.data, repo_ids=("deployment/r1_ch",)))
+    config = _cli(monkeypatch, "pi05_rena_grounding_ch", "--data.repo-ids", "deployment/r1_ch")
     data_config = config.data.create(tmp_path / "assets", config.model)
     dataset = _data_loader.create_torch_dataset(data_config, config.model.action_horizon, config.model)
     samples = [dataset[i] for i in range(len(dataset))]
-    repack = _transforms.compose(data_config.repack_transforms.inputs)
-    prompts = [repack(sample)["prompt"] for _ in range(20) for sample in samples]
-    assert len(prompts) == 800
-    assert {"pick", "place"} <= {p.split()[0] for p in prompts}
+    first_words = set()
+    for seed in range(20):
+        repack = _transforms.compose(
+            [
+                rena_policy.RepoPrompts({r: dataclasses.replace(p, seed=seed) for r, p in t.prompts.items()})
+                if isinstance(t, rena_policy.RepoPrompts)
+                else t
+                for t in data_config.repack_transforms.inputs
+            ]
+        )
+        first_words |= {repack(sample)["prompt"].split()[0] for sample in samples}
+    assert {"pick", "place"} <= first_words
+
+
+def _cli(monkeypatch, *argv):
+    monkeypatch.setattr("sys.argv", ["train.py", *argv, "--exp-name=x"])
+    return _config.cli()
+
+
+def test_the_rena_configs_take_their_repos_from_the_command_line(monkeypatch):
+    config = _cli(monkeypatch, "pi05_rena_grounding_ch_lora", "--data.repo-ids", "deployment/r1_ch", "lab/a_ch")
+    assert tuple(config.data.repo_ids) == ("deployment/r1_ch", "lab/a_ch")
+    v6 = _cli(monkeypatch, "pi05_rena_cotrain_grounding_mv_picktail_v6_lora")
+    assert tuple(v6.data.repo_ids) == ("rena/rena_autolabel_v6_interp",)
 
 
 def test_the_rena_configs_build_without_their_repos_as_a_serving_host_does(tmp_path, monkeypatch):

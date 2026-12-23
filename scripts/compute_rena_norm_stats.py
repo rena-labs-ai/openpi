@@ -2,9 +2,9 @@
 videos compute_norm_stats.py decodes: the state, and the actions as the model trains on them (the joints relative to
 the command the step before, the gripper absolute), one set of stats per step of the chunk, over the config's train
 split. Quantiles are exact. The stats are kept in openpi's cache, keyed by everything they are computed from, so a
-config or commit that changes none of it copies them instead.
+config or commit that changes none of it copies them instead. It takes train.py's arguments:
 
-    uv run scripts/compute_rena_norm_stats.py --config-name pi05_rena_cotrain_grounding_mv_picktail_v6
+    uv run scripts/compute_rena_norm_stats.py pi05_rena_grounding_ch --exp-name=x --data.repo-ids lab/a_ch deployment/r1_ch
 """
 
 from collections.abc import Sequence
@@ -16,7 +16,6 @@ import tempfile
 
 import numpy as np
 import pandas as pd
-import tyro
 
 import openpi.policies.rena_policy as rena_policy
 import openpi.shared.download as download
@@ -82,8 +81,7 @@ def episode_files(repo_dir: pathlib.Path, episodes: Sequence[int]) -> list[pathl
     return [f for f in sorted((repo_dir / "data").rglob("episode_*.parquet")) if int(f.stem.split("_")[1]) in keep]
 
 
-def main(config_name: str, out_dir: pathlib.Path | None = None) -> None:
-    config = _config.get_config(config_name)
+def main(config: _config.TrainConfig) -> None:
     from lerobot.common.constants import HF_LEROBOT_HOME
 
     data_config = config.data.create(pathlib.Path(tempfile.mkdtemp()), config.model)
@@ -101,10 +99,10 @@ def main(config_name: str, out_dir: pathlib.Path | None = None) -> None:
     else:
         norm = compute(config, data_config, files)
         normalize.save(cached, norm)
-    out = out_dir or config.assets_dirs / data_config.asset_id
+    out = config.assets_dirs / data_config.asset_id
     normalize.save(out, norm)
     print(f"-> {out}")
 
 
 if __name__ == "__main__":
-    tyro.cli(main)
+    main(_config.cli())

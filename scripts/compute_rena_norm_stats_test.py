@@ -49,8 +49,10 @@ def test_a_config_of_several_repos_takes_stats_over_each_repos_labelled_episodes
     config = _config.TrainConfig(
         name="ch",
         model=_pi0_config.Pi0Config(pi05=True, action_horizon=3),
-        data=_config.LeRobotRenaDataConfig(repo_ids=("lab/a_ch", "lab/b_ch")),
+        data=_config.LeRobotRenaDataConfig(
+            repo_ids=("lab/a_ch", "lab/b_ch"), assets=_config.AssetsConfig(asset_id="x")
+        ),
+        assets_base_dir=str(tmp_path / "assets"),
     )
-    monkeypatch.setattr(_config, "get_config", lambda name: config)
-    compute_rena_norm_stats.main("ch", out_dir=tmp_path / "out")
+    compute_rena_norm_stats.main(config)
     assert "2 episodes, 12 frames" in capsys.readouterr().out
