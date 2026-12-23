@@ -77,7 +77,7 @@ def test_a_masked_out_grounded_image_changes_no_flow_loss():
     )
 
 
-def _lerobot_repo(home, repo_id, episodes, labels, frames=4):
+def _lerobot_repo(home, repo_id, episodes, labels=None, frames=4):
     cams = [f"observation.images.{cam}" for cam in rena_policy.CAMERAS.values()]
     vec = {"dtype": "float32", "shape": (7,), "names": None}
     features = {
@@ -99,7 +99,8 @@ def _lerobot_repo(home, repo_id, episodes, labels, frames=4):
                 }
             )
         dataset.save_episode()
-    (home / repo_id / "meta/autolabel.jsonl").write_text("\n".join(json.dumps(rec) for rec in labels))
+    if labels is not None:
+        (home / repo_id / "meta/autolabel.jsonl").write_text("\n".join(json.dumps(rec) for rec in labels))
 
 
 def _picks(episode, source_key, obj, *findings):
@@ -145,6 +146,29 @@ def test_a_ch_repo_trains_a_recording_with_findings_only_when_the_config_allows_
     assert {e for e, _ in _ch_samples(tmp_path, "deployment/r1_ch", allow_findings=("no_target",))} == {0, 1}
     with pytest.raises(ValueError, match="no_skills"):
         _ch_samples(tmp_path, "deployment/r1_ch", allow_findings=("no_skills",))
+
+
+def test_a_repo_without_labels_is_left_out_and_a_list_with_none_labelled_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
+    _lerobot_repo(tmp_path, "lab/a_ch", 1, [_picks(0, "robot/a:1", "red cube")])
+    _lerobot_repo(tmp_path, "lab/b_ch", 1)
+    _lerobot_repo(tmp_path, "lab/c_ch", 1)
+    assert _ch_samples(tmp_path, "lab/a_ch", "lab/b_ch") == [(0, "pick red cube")] * 4
+    with pytest.raises(ValueError, match=r"none of \['lab/b_ch', 'lab/c_ch'\] has a labelled train episode"):
+        _ch_samples(tmp_path, "lab/b_ch", "lab/c_ch")
+
+
+def test_swap_and_detect_refuse_a_repo_without_its_inventory(tmp_path, monkeypatch):
+    monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
+    _lerobot_repo(tmp_path, "lab/a_ch", 1, [_picks(0, "robot/a:1", "red cube")])
+    model = _pi0_config.Pi0Config(pi05=True, language_targets=True)
+
+    def create(tasks):
+        return _config.LeRobotRenaDataConfig(repo_ids=("lab/a_ch",), tasks=tasks).create(tmp_path / "assets", model)
+
+    create({"overlay": 0.1})
+    with pytest.raises(ValueError, match=r"\['lab/a_ch'\] have no meta/inventory.jsonl.*must write it"):
+        create({"swap": 0.1})
 
 
 def test_ch_repos_that_share_an_episode_index_keep_their_own_labels(tmp_path, monkeypatch):

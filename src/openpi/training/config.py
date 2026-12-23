@@ -442,6 +442,15 @@ class LeRobotRenaDataConfig(DataConfigFactory):
                     repo_episodes[repo] = episodes
                 else:
                     logging.warning(f"{repo} has no labelled train episode in meta/autolabel.jsonl: none is trained on")
+            if not repo_episodes:
+                raise ValueError(f"none of {list(self.repo_ids)} has a labelled train episode in meta/autolabel.jsonl")
+            if tasks.get("swap") or tasks.get("detect"):
+                missing = [repo for repo in repo_episodes if not labels[repo].with_name(self.inventory).exists()]
+                if missing:
+                    raise ValueError(
+                        f"{missing} have no meta/{self.inventory}, which swap and detect need: the processor layer "
+                        "that writes the repos must write it"
+                    )
         prompts = {
             repo: rena_policy.AutolabelPrompt(
                 str(labels[repo]),
