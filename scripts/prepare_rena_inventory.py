@@ -1,19 +1,20 @@
 """Each rena-autolabel episode's inventory moments, for the robot-frame grounding tasks (rena_policy.AutolabelPrompt's
-tasks): where rena-al's multi-view labels (argus_track/dense/multiview/final/rena.jsonl, inventory names boxed by two
-detectors at 0.5 fps and matched across cameras) box an object on two or more agreeing cameras, no look-alike copy of it
-is in the episode, and its name needs no parenthetical to tell it from a like object. One line per episode, beside its
-autolabel.jsonl:
+tasks): where its recording's inventory.json in the label store (LABELS/<robot>/<recording>/, rena-autolabel's
+inventory stage: inventory names boxed by two detectors at 0.5 fps and matched across cameras) boxes an object on two
+or more agreeing cameras, no look-alike copy of it is in the recording, and its name needs no parenthetical to tell it
+from a like object. A record whose source_key starts with raw/ or lab/ is left out (V6_UNJOINED_FOLDERS). One line per
+episode, beside its autolabel.jsonl:
 
     {"episode_index": 3, "moments": [{"frame": 50, "name": "blue plush elephant", "boxes": {"image_0": [x0, y0, x1, y1],
      ...}, "absent": ["image_1"], "graspable": true, "category": "plush", "weight": 0.49}, ...]}
 
-Boxes are fractions of each camera's image, on the agreeing cameras. With --views, rena-al's labels of the cameras the
-detectors missed (missing_view/full/labels.jsonl: one row per key, t, name and camera, "label" "box" with its "box",
-"none", or null where unsure) add their boxes, and the cameras they find the object not on as "absent"; a camera in
-neither is unknown, and the targets leave it out of the loss (rena_policy.views). Their rows also drop the moments
-whose labels are wrong: every moment of a key and name whose agreed boxes they flag ("source label issue"), and every
-moment of a robot whose camera names are swapped ("camera-swap robot", the key's first folder). A moment is not
-graspable when it names a container or furniture, or the episode's place container.
+Boxes are fractions of each camera's image, on the agreeing cameras. The file's reviewed labels of the cameras the
+agreement left out ("views": one per t, name and camera, "label" "box" with its "box", "none", or null where unsure)
+add their boxes, and the cameras they find the object not on as "absent"; a camera in neither is unknown, and the
+targets leave it out of the loss (rena_policy.views). Their "why" also drops the moments whose labels are wrong: every
+moment of a recording and name whose agreed boxes they flag ("source label issue"), and every moment of a robot whose
+camera names are swapped ("camera-swap robot"). A moment is not graspable when it names a container or furniture, or
+the episode's place container.
 
 Each moment also has its object's "category" (category: "trash can", "plush", or the name's last word, a plural made
 singular) and "weight", which rena_policy's grounding tasks draw moments by: 1/sqrt of the category's share of the
@@ -21,11 +22,11 @@ moments as frames and their moments are drawn evenly, scaled so that the mean ov
 mean weight, capped at rena_policy.FRAME_WEIGHT_CAP, is 1. Rare objects are asked about more often, and detect, which
 scales a frame's chance by that capped mean, asks about as many frames as before.
 
-    uv run scripts/prepare_rena_inventory.py --multiview MULTIVIEW/rena.jsonl \
-        --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v4 --views MISSING_VIEW/full/labels.jsonl
+    uv run scripts/prepare_rena_inventory.py --labels LABELS --dataset $HF_LEROBOT_HOME/rena/rena_autolabel_v6
 """
 
 import collections
+from collections.abc import Iterable
 import json
 import pathlib
 import re
@@ -106,10 +107,82 @@ def weigh(lines: list[dict]) -> list[dict]:
     ]
 
 
-def source_key(key: str) -> str:
-    """The episode's autolabel source_key: rena-al names the lab's and raw recordings with their folder first."""
-    head, _, rest = key.partition("/")
-    return rest if head in ("lab", "raw") else key
+def recording(key: str) -> tuple[str, str]:
+    """The recording's label folder, <robot>/<recording>, from its source_key or rena-al's key: the first and last
+    parts, so a raw recording's is under raw/, and a lab recording's source_key, which names no robot, under lab/."""
+    parts = key.split("/") if "/" in key else ["lab", key]
+    return parts[0], parts[-1]
+
+
+def robot(key: str) -> str | None:
+    """The robot that made the recording, from its source_key or rena-al's key; None for the lab's, which name none."""
+    parts = key.removeprefix("raw/").split("/")
+    return parts[0] if len(parts) > 1 and parts[0] != "lab" else None
+
+
+V6_UNJOINED_FOLDERS = ("raw", "lab")
+# v6's missing-view review flagged this robot's camera names as swapped
+CAMERA_SWAP_ROBOTS = frozenset({"01M6KTM3T6H5BCSZN0REHHSSE5"})
+
+
+def by_recording(records: list[dict]) -> dict[tuple[str, str], dict]:
+    """The records by recording, less those whose source_key starts with one of V6_UNJOINED_FOLDERS, printing how
+    many; two records of one recording raise ValueError."""
+    kept = [rec for rec in records if rec["source_key"].split("/")[0] not in V6_UNJOINED_FOLDERS]
+    print(f"{len(records) - len(kept)} of {len(records)} records left out: their source_key starts with raw/ or lab/")
+    out = {recording(rec["source_key"]): rec for rec in kept}
+    if len(out) < len(kept):
+        raise ValueError("two records share a recording")
+    return out
+
+
+def inventories(labels: pathlib.Path, records: Iterable[dict]) -> dict[str, dict]:
+    """Each record's inventory.json in the label store, by source_key. One made from another argus run than the
+    record's is left out, and how many is printed; a missing one, or none read, raises FileNotFoundError."""
+    out, missing, stale = {}, 0, 0
+    for rec in records:
+        path = labels.joinpath(*recording(rec["source_key"]), "inventory.json")
+        if not path.exists():
+            missing += 1
+        elif (inv := json.loads(path.read_text()))["argus_run"] != rec["argus_run"]:
+            stale += 1
+        else:
+            out[rec["source_key"]] = inv
+    if missing:
+        raise FileNotFoundError(f"{missing} records have no inventory.json in {labels}")
+    if not out:
+        raise FileNotFoundError(f"no inventory.json in {labels} is from its record's argus run")
+    print(f"{stale} records have an inventory.json from another argus run: left out")
+    return out
+
+
+def moments(inv: dict) -> dict[tuple[float, str], dict]:
+    """Each (t, name) a recording's inventory boxes, as {"found": {camera: box}, "agree": [camera], "added": {camera:
+    box}, "absent": [camera], "wrong": bool}: every camera the detectors boxed it on and those that agree on it (none
+    with a look-alike in the recording); then from the reviewed labels of the cameras the agreement left out ("views",
+    none in a file the inventory stage made), the boxes they add, the cameras they find it not on, and whether they
+    flag its name's agreed boxes ("source label issue"). Which names to ask for is left to each script, as v6 left it:
+    inventory() leaves out a parenthetical, prepare_dense_data.py's askable() also a numbered copy."""
+    views = inv.get("views", ())
+    wrong = {v["name"] for v in views if v["why"] == "source label issue"}
+    out = {}
+    for b in inv["boxes"]:
+        m = out.setdefault(
+            (b["t"], b["name"]), {"found": {}, "agree": [], "added": {}, "absent": [], "wrong": b["name"] in wrong}
+        )
+        m["found"][b["cam"]] = b["box"]
+    for row in inv["moments"]:
+        if row["name"] not in inv["lookalikes"]:
+            out[(row["t"], row["name"])]["agree"] = row["agree"]
+    for v in views:
+        m = out.get((v["t"], v["name"]))
+        if m is None:
+            continue
+        if v["label"] == "box":
+            m["added"][v["cam"]] = v["box"]
+        elif v["label"] == "none":
+            m["absent"].append(v["cam"])
+    return out
 
 
 def graspable(name: str, rec: dict) -> bool:
@@ -117,75 +190,49 @@ def graspable(name: str, rec: dict) -> bool:
     return not NOT_GRASPABLE.search(name.lower()) and name.lower() not in containers
 
 
-class ViewLabels:
-    """rena-al's labels of the cameras the detectors missed (missing_view/full/labels.jsonl), by moment, and the
-    moments they drop: a key and name whose agreed boxes they flag, and a robot whose camera names are swapped."""
-
-    def __init__(self, views: list[dict] = ()):
-        self._labels = collections.defaultdict(list)
-        for v in views:
-            self._labels[(v["key"], v["t"], v["name"])].append(v)
-        self._wrong = {(v["key"], v["name"]) for v in views if v["why"] == "source label issue"}
-        self._swapped = {v["key"].split("/")[0] for v in views if v["why"] == "camera-swap robot"}
-
-    def dropped(self, key: str, name: str) -> bool:
-        return (key, name) in self._wrong or key.split("/")[0] in self._swapped
-
-    def join(self, key: str, t: float, name: str, boxes: dict) -> tuple[dict, list[str]]:
-        """The moment's boxes with those its labels add, and the cameras its labels find the object not on."""
-        boxes, absent = dict(boxes), []
-        for v in self._labels.get((key, t, name), ()):
-            if v["label"] == "box":
-                boxes[v["cam"]] = v["box"]
-            elif v["label"] == "none":
-                absent.append(v["cam"])
-        return boxes, absent
-
-
-def inventory(multiview: list[dict], records: list[dict], views: list[dict] = ()) -> tuple[list[dict], dict[str, int]]:
+def inventory(records: list[dict], inventories: dict[str, dict]) -> tuple[list[dict], dict[str, int]]:
     """Each episode's moments that keep two or more agreeing cameras and no look-alike, in frame order, with the views'
-    labels; and how many moments the views gave a box, gave an absent camera, and dropped."""
-    by_key = {rec["source_key"]: rec for rec in records}
-    labels = ViewLabels(views)
+    labels, from its record's inventory by source_key; and how many moments the views gave a box, gave an absent
+    camera, and dropped: those whose name they flag, and every moment of a robot in CAMERA_SWAP_ROBOTS."""
     counts = dict.fromkeys(("box", "absent", "dropped"), 0)
-    moments = collections.defaultdict(list)
-    for row in multiview:
-        rec = by_key.get(source_key(row["key"]))
-        # a parenthetical tells one of several like objects apart ("purple can (right)"): no name to ask for
-        if rec is None or row["lookalike"] or len(row["agree"]) < 2 or "(" in row["name"]:
+    by_episode = collections.defaultdict(list)
+    for rec in records:
+        key = rec["source_key"]
+        if key not in inventories:
             continue
-        frame = round(row["t"] * rec["fps"])
-        if frame >= rec["n_frames"]:
-            continue
-        if labels.dropped(row["key"], row["name"]):
-            counts["dropped"] += 1
-            continue
-        boxes, absent = labels.join(row["key"], row["t"], row["name"], {cam: row["boxes"][cam] for cam in row["agree"]})
-        counts["box"] += len(boxes) > len(row["agree"])
-        counts["absent"] += bool(absent)
-        moments[rec["episode_index"]].append(
-            {
-                "frame": frame,
-                "name": row["name"],
-                "boxes": dict(sorted(boxes.items())),
-                "absent": sorted(absent),
-                "graspable": graspable(row["name"], rec),
-            }
-        )
+        for (t, name), m in moments(inventories[key]).items():
+            # a parenthetical tells one of several like objects apart ("purple can (right)"): no name to ask for
+            if len(m["agree"]) < 2 or "(" in name:
+                continue
+            frame = round(t * rec["fps"])
+            if frame >= rec["n_frames"]:
+                continue
+            if m["wrong"] or robot(key) in CAMERA_SWAP_ROBOTS:
+                counts["dropped"] += 1
+                continue
+            boxes = {cam: m["found"][cam] for cam in m["agree"]} | m["added"]
+            counts["box"] += len(boxes) > len(m["agree"])
+            counts["absent"] += bool(m["absent"])
+            by_episode[rec["episode_index"]].append(
+                {
+                    "frame": frame,
+                    "name": name,
+                    "boxes": dict(sorted(boxes.items())),
+                    "absent": sorted(m["absent"]),
+                    "graspable": graspable(name, rec),
+                }
+            )
     lines = [
         {"episode_index": i, "moments": sorted(ms, key=lambda m: (m["frame"], m["name"]))}
-        for i, ms in sorted(moments.items())
+        for i, ms in sorted(by_episode.items())
     ]
     return lines, counts
 
 
-def main(
-    multiview: pathlib.Path, dataset: pathlib.Path, views: pathlib.Path | None = None, out: str = "inventory.jsonl"
-) -> None:
-    rows = [json.loads(line) for line in multiview.read_text().splitlines() if line]
+def main(labels: pathlib.Path, dataset: pathlib.Path, out: str = "inventory_views.jsonl") -> None:
     records = [json.loads(line) for line in (dataset / "meta/autolabel.jsonl").read_text().splitlines() if line]
-    labels = [json.loads(line) for line in views.read_text().splitlines() if line] if views else []
-    lines, counts = inventory(rows, records, labels)
+    joined = list(by_recording(records).values())
+    lines, counts = inventory(joined, inventories(labels, joined))
     lines = weigh(lines)
     (dataset / "meta" / out).write_text("".join(json.dumps(line) + "\n" for line in lines))
     n = sum(len(line["moments"]) for line in lines)
