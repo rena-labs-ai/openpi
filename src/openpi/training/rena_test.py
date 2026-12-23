@@ -148,7 +148,9 @@ def test_a_ch_repo_trains_a_recording_with_findings_only_when_the_config_allows_
         _ch_samples(tmp_path, "deployment/r1_ch", allow_findings=("no_skills",))
 
 
-def test_a_repo_without_labels_is_left_out_and_a_list_with_none_labelled_is_refused(tmp_path, monkeypatch):
+def test_a_repo_without_labels_is_left_out_and_a_list_with_none_labelled_or_one_absent_is_refused(
+    tmp_path, monkeypatch
+):
     monkeypatch.setattr("lerobot.common.constants.HF_LEROBOT_HOME", tmp_path)
     _lerobot_repo(tmp_path, "lab/a_ch", 1, [_picks(0, "robot/a:1", "red cube")])
     _lerobot_repo(tmp_path, "lab/b_ch", 1)
@@ -156,6 +158,8 @@ def test_a_repo_without_labels_is_left_out_and_a_list_with_none_labelled_is_refu
     assert _ch_samples(tmp_path, "lab/a_ch", "lab/b_ch") == [(0, "pick red cube")] * 4
     with pytest.raises(ValueError, match=r"none of \['lab/b_ch', 'lab/c_ch'\] has a labelled train episode"):
         _ch_samples(tmp_path, "lab/b_ch", "lab/c_ch")
+    with pytest.raises(ValueError, match=rf"\['lab/d_ch'\] are not under HF_LEROBOT_HOME \({tmp_path}\)"):
+        _ch_samples(tmp_path, "lab/a_ch", "lab/d_ch")
 
 
 def test_swap_and_detect_refuse_a_repo_without_its_inventory(tmp_path, monkeypatch):

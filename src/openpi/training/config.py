@@ -430,6 +430,9 @@ class LeRobotRenaDataConfig(DataConfigFactory):
         labels = {repo: HF_LEROBOT_HOME / repo / "meta/autolabel.jsonl" for repo in self.repo_ids}
         repo_episodes = {}
         if any((HF_LEROBOT_HOME / repo).exists() for repo in self.repo_ids):
+            absent = [repo for repo in self.repo_ids if not (HF_LEROBOT_HOME / repo).exists()]
+            if absent:
+                raise ValueError(f"{absent} are not under HF_LEROBOT_HOME ({HF_LEROBOT_HOME})")
             for repo, path in labels.items():
                 episodes = (
                     sorted(rena_split(path)["train"] & rena_selected(path, self.allow_findings))
