@@ -455,6 +455,8 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             ]
         )
         base = self.create_base_config(assets_dirs, model_config)
+        if episodes is not None and base.episodes is not None:
+            episodes &= set(base.episodes)
         if base.norm_stats is not None and base.norm_stats["actions"].q01.ndim != 2:
             raise ValueError(
                 f"{base.asset_id}'s action norm stats are not per step: run scripts/compute_rena_norm_stats.py"
@@ -474,7 +476,7 @@ class LeRobotRenaDataConfig(DataConfigFactory):
             data_transforms=data_transforms,
             model_transforms=ModelTransformFactory()(model_config),
             action_sequence_keys=self.action_sequence_keys,
-            episodes=None if episodes is None else sorted(episodes),
+            episodes=base.episodes if episodes is None else sorted(episodes),
             action_lookback=1,
             vl_datasets=self.vl_datasets,
             vl_share=self.vl_share,
