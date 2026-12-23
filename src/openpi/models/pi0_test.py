@@ -1,12 +1,19 @@
+import dataclasses
+import re
+
 import flax.nnx as nnx
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pytest
 
 from openpi.models import model as _model
 from openpi.models.pi0 import masked_mean_pool
 from openpi.models.pi0 import stage_ce_and_acc
+from openpi.models.pi0 import target_ce
+from openpi.models.pi0 import target_masks
 import openpi.models.pi0_config as _pi0_config
+import openpi.training.optimizer as _optimizer
 
 
 def test_masked_mean_pool_ignores_masked():
@@ -84,6 +91,24 @@ def test_pi0_gemma_lora():
     assert all("_1" not in p for p in state)
 
 
+def test_pi0_gemma_lora32_freezes_only_the_gemma_backbone():
+    config = _pi0_config.Pi0Config(pi05=True, paligemma_variant="gemma_2b_lora32")
+    state = _get_frozen_state(config)
+    assert state
+    assert all(p[:2] == ("PaliGemma", "llm") for p in state)
+    assert not any("lora" in str(k) or re.search(r"_1$", str(k)) for p in state for k in p)
+
+
+def test_lora_lr_scale_scales_only_the_lora_updates():
+    params = {"q": {"w": jnp.ones(3), "lora_a": jnp.ones(3)}}
+    grads = jax.tree.map(lambda x: 0.5 * x, params)
+    tx, ref = _optimizer.AdamW(lora_lr_scale=10.0).create(1e-3), _optimizer.AdamW().create(1e-3)
+    updates, _ = tx.update(grads, tx.init(params), params)
+    want, _ = ref.update(grads, ref.init(params), params)
+    np.testing.assert_allclose(updates["q"]["w"], want["q"]["w"])
+    np.testing.assert_allclose(updates["q"]["lora_a"], 10 * want["q"]["lora_a"], rtol=1e-6)
+
+
 def test_pi0_action_expert_lora():
     config = _pi0_config.Pi0Config(action_expert_variant="gemma_300m_lora")
     state = _get_frozen_state(config)
@@ -102,3 +127,79 @@ def test_pi0_all_lora():
     assert len(state) == 17
     assert all("lora" not in p for p in state)
     assert all("llm" in p for p in state)
+
+
+def test_compute_loss_and_stage_gives_flow_loss_and_stage_logits():
+    config = _pi0_config.Pi0Config(
+        pi05=True, paligemma_variant="dummy", action_expert_variant="dummy", num_stage_classes=7
+    )
+    model = config.create(jax.random.key(0))
+    obs, act = config.fake_obs(2), config.fake_act(2)
+    flow, logits = model.compute_loss_and_stage(jax.random.key(1), obs, act, train=True)
+    assert flow.shape == (2, config.action_horizon)
+    assert logits.shape == (2, 7)
+
+
+def test_target_masks_keep_the_prompt_bidirectional_and_the_targets_causal_after_it():
+    prefix_mask = jnp.array([[True, True, True, True, False]])
+    input_mask, attn = target_masks(prefix_mask, jnp.zeros(5, bool), jnp.array([[True, True, False]]))
+    assert input_mask[0].tolist() == [True, True, True, True, False, True, True, False]
+    assert attn[0, :4, :4].all()
+    assert not attn[0, :5, 5:].any()
+    assert attn[0, 5].tolist() == [True, True, True, True, False, True, False, False]
+    assert attn[0, 6].tolist() == [True, True, True, True, False, True, True, False]
+
+
+@pytest.fixture(scope="module")
+def targets():
+    config = _pi0_config.Pi0Config(
+        pi05=True,
+        paligemma_variant="dummy",
+        action_expert_variant="dummy",
+        language_targets=True,
+        max_target_len=6,
+        dtype="float32",
+    )
+    model = config.create(jax.random.key(0))
+    # pi0.5's expert starts out ignoring the prefix, so its flow gradient could not reach the backbone either way
+    leaves, tree = jax.tree.flatten(nnx.state(model, nnx.Param))
+    keys = jax.random.split(jax.random.key(7), len(leaves))
+    nnx.update(
+        model,
+        jax.tree.unflatten(
+            tree, [x + 0.02 * jax.random.normal(k, x.shape, x.dtype) for x, k in zip(leaves, keys, strict=True)]
+        ),
+    )
+    rng = np.random.default_rng(0)
+    obs = config.fake_obs(2)
+    prompt_mask = np.ones((2, config.max_token_len), bool)
+    prompt_mask[1, 5:] = False
+    obs = dataclasses.replace(
+        obs,
+        tokenized_prompt=jnp.asarray(rng.integers(0, 1000, (2, config.max_token_len)), jnp.int32),
+        tokenized_prompt_mask=jnp.asarray(prompt_mask),
+        target_tokens=jnp.asarray(rng.integers(0, 1000, (2, 6)), jnp.int32),
+        target_mask=jnp.array([[True] * 6, [True] * 4 + [False] * 2]),
+    )
+    return config, model, obs
+
+
+def test_stage_loss_counts_only_the_samples_with_actions():
+    logits = jnp.array([[5.0, 0.0], [0.0, 5.0]])
+    ce, acc = stage_ce_and_acc(logits, jnp.array([0, 0]), jnp.array([True, False]))
+    want_ce, want_acc = stage_ce_and_acc(logits[:1], jnp.array([0]))
+    assert jnp.allclose(ce, want_ce)
+    assert acc == want_acc == 1.0
+
+
+def test_the_target_loss_flow_is_the_plain_flow_loss_and_ignores_the_targets(targets):
+    config, model, obs = targets
+    act = jnp.asarray(np.random.default_rng(1).normal(size=(2, config.action_horizon, config.action_dim)), jnp.float32)
+    flow, nll, stage_logits = model.compute_target_loss(jax.random.key(1), obs, act)
+    other = dataclasses.replace(obs, target_tokens=obs.target_tokens + 7)
+    other_flow, other_nll, _ = model.compute_target_loss(jax.random.key(1), other, act)
+    assert flow.shape == (2, config.action_horizon)
+    assert stage_logits.shape == (2, config.num_stage_classes)
+    np.testing.assert_array_equal(flow, other_flow)
+    assert target_ce(nll, obs.target_mask) != target_ce(other_nll, other.target_mask)
+    np.testing.assert_allclose(flow, model.compute_loss(jax.random.key(1), obs, act), rtol=1e-3, atol=1e-4)

@@ -1,6 +1,7 @@
 import dataclasses
 
 import jax
+import numpy as np
 
 from openpi.models import pi0_config
 from openpi.training import config as _config
@@ -45,6 +46,28 @@ def test_torch_data_loader_parallel():
 
     for batch in batches:
         assert all(x.shape[0] == 4 for x in jax.tree.leaves(batch))
+
+
+class _Indices:
+    def __len__(self):
+        return 10
+
+    def __getitem__(self, index):
+        return {"i": np.int32(index)}
+
+
+def _shuffled(start_batch, num_batches):
+    loader = _data_loader.TorchDataLoader(
+        _Indices(), local_batch_size=4, shuffle=True, start_batch=start_batch, num_batches=num_batches, seed=3
+    )
+    return [int(i) for batch in loader for i in batch["i"]]
+
+
+def test_a_resumed_shuffled_loader_continues_where_the_uninterrupted_one_would_be():
+    whole = _shuffled(0, 10)
+    assert sorted(whole[:10]) == sorted(whole[10:20]) == list(range(10))
+    assert whole[:10] != whole[10:20]
+    assert _shuffled(3, 7) == whole[12:]
 
 
 def test_with_fake_dataset():

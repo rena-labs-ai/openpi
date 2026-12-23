@@ -7,10 +7,17 @@ import flax.traverse_util
 import numpy as np
 
 import openpi.models.model as _model
+import openpi.models.tokenizer as _tokenizer
 import openpi.shared.array_typing as at
 import openpi.shared.download as download
 
 logger = logging.getLogger(__name__)
+
+
+# PaliGemma pt-224's <loc>/<seg> embedding rows, float32: pt_224.npz's params/llm/embedder/input_embedding from
+# tokenizer.LOC_TOKENS_START on, read from the openpi cache.
+PALIGEMMA_LOC_ROWS = "paligemma_pt_224_loc_rows.npy"
+PALIGEMMA_LOC_ROWS_URL = "s3://rena-training-data/training/pretrained/paligemma_pt_224_loc_rows.npy"
 
 
 @runtime_checkable
@@ -46,10 +53,23 @@ class CheckpointWeightLoader(WeightLoader):
     """
 
     params_path: str
+    # Put PaliGemma pt-224's <loc>/<seg> embedding rows back, which pi05_base rewrote, so <loc> tokens mean image
+    # coordinates again for box targets.
+    paligemma_locs: bool = False
 
     def load(self, params: at.Params) -> at.Params:
         # We are loading np.ndarray and relying on the training code to properly convert and shard the params.
         loaded_params = _model.restore_params(download.maybe_download(self.params_path), restore_type=np.ndarray)
+        if self.paligemma_locs:
+            embedder = loaded_params["PaliGemma"]["llm"]["embedder"]
+            path = download.get_cache_dir() / PALIGEMMA_LOC_ROWS
+            if not path.exists():
+                raise FileNotFoundError(f"{path} is missing: copy {PALIGEMMA_LOC_ROWS_URL} there")
+            rows = np.load(path, allow_pickle=False)
+            table = embedder["input_embedding"]
+            embedder["input_embedding"] = np.concatenate(
+                [table[: _tokenizer.LOC_TOKENS_START], rows.astype(table.dtype)]
+            )
         # Add all missing LoRA + stage-head weights (left at fresh init via the strip in _load_weights_and_validate).
         return _merge_params(loaded_params, params, missing_regex=".*lora.*|.*stage_head.*")
 

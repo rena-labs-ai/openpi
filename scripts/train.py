@@ -2,6 +2,7 @@ import dataclasses
 import functools
 import logging
 import platform
+import time
 from typing import Any
 
 import etils.epath as epath
@@ -17,6 +18,8 @@ import tqdm_loggable.auto as tqdm
 import wandb
 
 import openpi.models.model as _model
+import openpi.models.pi0 as _pi0
+import openpi.models.pi0_config as _pi0_config
 import openpi.shared.array_typing as at
 import openpi.shared.nnx_utils as nnx_utils
 import openpi.training.checkpoints as _checkpoints
@@ -147,15 +150,41 @@ def train_step(
     def loss_fn(
         model: _model.BaseModel, rng: at.KeyArrayLike, observation: _model.Observation, actions: _model.Actions
     ):
-        chunked_loss = model.compute_loss(rng, observation, actions, train=True)
-        return jnp.mean(chunked_loss)
+        acts = observation.action_loss_mask
+        if isinstance(config.model, _pi0_config.Pi0Config) and config.model.language_targets:
+            chunked_loss, nll, stage_logits = model.compute_target_loss(rng, observation, actions, train=True)
+            target_ce = _pi0.target_ce(nll, observation.target_loss_mask)
+            aux = {"target_ce": target_ce}
+            if acts is not None:
+                chunked_loss = chunked_loss * acts[:, None] * (acts.shape[0] / jnp.maximum(jnp.sum(acts), 1))
+                aux |= {
+                    "target_ce_robot": target_ce_of(nll, observation.target_loss_mask, acts),
+                    "target_ce_vl": target_ce_of(nll, observation.target_loss_mask, ~acts),
+                }
+            flow = jnp.mean(chunked_loss)
+            loss = flow + config.target_loss_weight * target_ce
+        elif config.stage_loss_weight:
+            chunked_loss, stage_logits = model.compute_loss_and_stage(rng, observation, actions, train=True)
+            loss = flow = jnp.mean(chunked_loss)
+            aux = {}
+        else:
+            chunked_loss = model.compute_loss(rng, observation, actions, train=True)
+            return jnp.mean(chunked_loss), {}
+        aux |= {"flow_loss": flow}
+        if config.stage_loss_weight:
+            ce, acc = _pi0.stage_ce_and_acc(stage_logits, observation.task_stage, acts)
+            aux |= {"stage_loss": ce, "stage_acc": acc}
+            loss += config.stage_loss_weight * ce
+        return loss, aux
 
     train_rng = jax.random.fold_in(rng, state.step)
     observation, actions = batch
 
     # Filter out frozen params.
     diff_state = nnx.DiffState(0, config.trainable_filter)
-    loss, grads = nnx.value_and_grad(loss_fn, argnums=diff_state)(model, train_rng, observation, actions)
+    (loss, aux), grads = nnx.value_and_grad(loss_fn, argnums=diff_state, has_aux=True)(
+        model, train_rng, observation, actions
+    )
 
     params = state.params.filter(config.trainable_filter)
     updates, new_opt_state = state.tx.update(grads, state.opt_state, params)
@@ -186,9 +215,16 @@ def train_step(
     info = {
         "loss": loss,
         "grad_norm": optax.global_norm(grads),
+        **(_optimizer.module_norms(grads) if isinstance(config.model, _pi0_config.Pi0Config) else {}),
         "param_norm": optax.global_norm(kernel_params),
+        **aux,
     }
     return new_state, info
+
+
+def target_ce_of(nll: at.Array, target_mask: at.Array, keep: at.Array) -> at.Array:
+    """The target cross-entropy of the samples keep [b] keeps; nan when they have no targets, which logging skips."""
+    return jnp.where(jnp.any(target_mask & keep[:, None]), _pi0.target_ce(nll, target_mask, keep), jnp.nan)
 
 
 def main(config: _config.TrainConfig):
@@ -217,10 +253,12 @@ def main(config: _config.TrainConfig):
     )
     init_wandb(config, resuming=resuming, enabled=config.wandb_enabled)
 
+    # A checkpoint saved at step n trained on batches 0 to n.
     data_loader = _data_loader.create_data_loader(
         config,
         sharding=data_sharding,
         shuffle=True,
+        start_batch=checkpoint_manager.latest_step() + 1 if resuming else 0,
     )
     data_iter = iter(data_loader)
     batch = next(data_iter)
@@ -257,6 +295,7 @@ def main(config: _config.TrainConfig):
         out_shardings=(train_state_sharding, replicated_sharding),
         donate_argnums=(1,),
     )
+    lr_schedule = config.lr_schedule.create()
 
     start_step = int(train_state.step)
     pbar = tqdm.tqdm(
@@ -267,18 +306,28 @@ def main(config: _config.TrainConfig):
     )
 
     infos = []
+    data_wait, interval_start = 0.0, time.monotonic()
     for step in pbar:
         with sharding.set_mesh(mesh):
             train_state, info = ptrain_step(train_rng, train_state, batch)
         infos.append(info)
         if step % config.log_interval == 0:
             stacked_infos = common_utils.stack_forest(infos)
-            reduced_info = jax.device_get(jax.tree.map(jnp.mean, stacked_infos))
+            reduced_info = jax.device_get(jax.tree.map(jnp.nanmean, stacked_infos))
+            now = time.monotonic()
+            reduced_info |= {
+                "lr": float(lr_schedule(step)),
+                "time/step_s": (now - interval_start) / len(infos),
+                "time/data_wait_s": data_wait / len(infos),
+            }
+            data_wait, interval_start = 0.0, now
             info_str = ", ".join(f"{k}={v:.4f}" for k, v in reduced_info.items())
             pbar.write(f"Step {step}: {info_str}")
             wandb.log(reduced_info, step=step)
             infos = []
+        wait_start = time.monotonic()
         batch = next(data_iter)
+        data_wait += time.monotonic() - wait_start
 
         if (step % config.save_interval == 0 and step > start_step) or step == config.num_train_steps - 1:
             _checkpoints.save_state(checkpoint_manager, train_state, data_loader, step)

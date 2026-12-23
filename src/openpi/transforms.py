@@ -252,6 +252,7 @@ class TokenizePrompt(DataTransformFn):
     def __call__(self, data: DataDict) -> DataDict:
         if (prompt := data.pop("prompt", None)) is None:
             raise ValueError("Prompt is required")
+        drop_state = bool(data.pop("drop_state", False))
 
         if self.discrete_state_input:
             if (state := data.get("state", None)) is None:
@@ -262,8 +263,24 @@ class TokenizePrompt(DataTransformFn):
         if not isinstance(prompt, str):
             prompt = prompt.item()
 
-        tokens, token_masks = self.tokenizer.tokenize(prompt, state)
+        tokens, token_masks = self.tokenizer.tokenize(prompt, state, drop_state=drop_state)
         return {**data, "tokenized_prompt": tokens, "tokenized_prompt_mask": token_masks}
+
+
+@dataclasses.dataclass(frozen=True)
+class TokenizeTargets(DataTransformFn):
+    """The target tokens from the sample's annotation, where it has one: training samples do, and inference requests
+    never."""
+
+    tokenizer: _tokenizer.TargetTokenizer
+
+    def __call__(self, data: DataDict) -> DataDict:
+        if (annotation := data.pop("annotation", None)) is None:
+            return data
+        if not isinstance(annotation, str):
+            annotation = annotation.item()
+        tokens, mask, loss_mask = self.tokenizer.tokenize(annotation)
+        return {**data, "target_tokens": tokens, "target_mask": mask, "target_loss_mask": loss_mask}
 
 
 @dataclasses.dataclass(frozen=True)

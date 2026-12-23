@@ -1,13 +1,16 @@
 """See _CONFIGS for the list of available configs."""
 
 import abc
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 import dataclasses
 import difflib
+import json
 import logging
 import pathlib
 from typing import Any, Literal, Protocol, TypeAlias
+import zlib
 
+from autolabel_prompts import Mix
 import etils.epath as epath
 import flax.nnx as nnx
 from typing_extensions import override
@@ -25,6 +28,7 @@ import openpi.shared.download as _download
 import openpi.shared.normalize as _normalize
 import openpi.training.droid_rlds_dataset as droid_rlds_dataset
 import openpi.training.misc.polaris_config as polaris_config
+import openpi.training.misc.rena_config as rena_config
 import openpi.training.misc.roboarena_config as roboarena_config
 import openpi.training.optimizer as _optimizer
 import openpi.training.weight_loaders as weight_loaders
@@ -94,6 +98,17 @@ class DataConfig:
 
     # If true, will use the LeRobot dataset task to define the prompt.
     prompt_from_task: bool = False
+    # Steps before the frame that each action sequence also carries, for transforms that read earlier actions.
+    action_lookback: int = 0
+    # Vision-language datasets (training.vl_data, under HF_LEROBOT_HOME) mixed into training, and the share of
+    # samples drawn from them.
+    vl_datasets: Sequence[str] = ()
+    vl_share: float = 0.0
+    # Each vision-language dataset's weight within vl_share; even when empty.
+    vl_weights: Sequence[float] = ()
+    # The share of the vision-language datasets' samples that name and box their object asked as overlays
+    # (vl_data.VLDataset).
+    vl_overlay: float = 0.0
 
     # Only used for RLDS data loader (ie currently only used for DROID).
     rlds_data_dir: str | None = None
@@ -137,6 +152,11 @@ class ModelTransformFactory(GroupFactory):
                         _transforms.TokenizePrompt(
                             _tokenizer.PaligemmaTokenizer(model_config.max_token_len),
                             discrete_state_input=model_config.discrete_state_input,
+                        ),
+                        *(
+                            [_transforms.TokenizeTargets(_tokenizer.TargetTokenizer(model_config.max_target_len))]
+                            if model_config.language_targets
+                            else []
                         ),
                         _transforms.PadStatesAndActions(model_config.action_dim),
                     ],
@@ -362,21 +382,118 @@ class LeRobotLiberoDataConfig(DataConfigFactory):
 
 @dataclasses.dataclass(frozen=True)
 class LeRobotRenaDataConfig(DataConfigFactory):
+    """A dataset rena-autolabel wrote (autolabel/write_dataset.py): renav2 recordings with their labels in
+    meta/autolabel.jsonl, which give each frame's prompt (rena_policy.AutolabelPrompt), trained on rena_split's train
+    part. Actions are absolute joint targets in the data and, for the model, deltas from the joint targets commanded the
+    step before (rena_policy.AnchorOnCommand), the gripper absolute, normalised per step of the chunk with the stats
+    scripts/compute_rena_norm_stats.py writes."""
+
+    # Share of training frames whose prompt leaves the state out.
+    state_dropout: float = 0.0
+    vl_datasets: Sequence[str] = ()
+    vl_share: float = 0.0
+    vl_weights: Sequence[float] = ()
+    # Each grounding task's share of the robot frames (rena_policy.AutolabelPrompt.tasks).
+    tasks: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    # The tasks' inventory moments' file beside the labels (rena_policy.AutolabelPrompt.inventory).
+    inventory: str = "inventory.jsonl"
+    # The share of the vision-language datasets' samples that name and box their object asked as overlays
+    # (vl_data.overlay).
+    vl_overlay: float = 0.0
+    # How long after pick done a pick-and-place recording's pick prompt runs, its action chunks held from there
+    # (rena_policy.AutolabelPrompt.pick_tail_s).
+    pick_tail_s: float = 0.0
+    # The robot frames' prompt mix and per-camera box dropout (rena_policy.AutolabelPrompt.prompt_mix, box_dropout).
+    prompt_mix: Mix | None = None
+    box_dropout: Mapping[str, float] = dataclasses.field(default_factory=dict)
+    action_sequence_keys: Sequence[str] = ("action",)
+
+    @property
+    def dataset_dir(self) -> pathlib.Path:
+        """Where the dataset is read from: base_config's root when it sets one, else LeRobot's cache."""
+        from lerobot.common.constants import HF_LEROBOT_HOME
+
+        root = self.base_config.root if self.base_config else None
+        return pathlib.Path(root) if root else HF_LEROBOT_HOME / self.repo_id
+
     @override
     def create(self, assets_dirs: pathlib.Path, model_config: _model.BaseModelConfig) -> DataConfig:
-        delta_action_mask = _transforms.make_bool_mask(6, -1)
-        return dataclasses.replace(
-            self.create_base_config(assets_dirs, model_config),
-            data_transforms=_transforms.Group(
-                inputs=[
-                    rena_policy.AnchorOnCommand(),
-                    rena_policy.RenaInputs(),
-                    _transforms.DeltaActions(delta_action_mask),
-                ],
-                outputs=[_transforms.AbsoluteActions(delta_action_mask), rena_policy.RenaOutputs()],
-            ),
-            model_transforms=ModelTransformFactory()(model_config),
+        labels = self.dataset_dir / "meta/autolabel.jsonl"
+        # A serving host builds this config without the dataset; training without the labels fails at its first prompt.
+        split = rena_split(labels) if labels.exists() else None
+        episodes = None if split is None else split["train"]
+        targets = isinstance(model_config, pi0_config.Pi0Config) and model_config.language_targets
+        repack_transform = _transforms.Group(
+            inputs=[
+                _transforms.RepackTransform(
+                    {
+                        **{
+                            f"observation.images.{cam}": f"observation.images.{cam}"
+                            for cam in rena_policy.CAMERAS.values()
+                        },
+                        "observation.state": "observation.state",
+                        "actions": "action",
+                        "prompt": "prompt",
+                        "task_stage": "observation.task_stage",
+                        "episode_index": "episode_index",
+                        "frame_index": "frame_index",
+                    }
+                ),
+                rena_policy.AutolabelPrompt(
+                    str(labels),
+                    state_dropout=self.state_dropout,
+                    annotate=targets,
+                    state_in_prompt=model_config.discrete_state_input,
+                    tasks=self.tasks if targets else {},
+                    inventory=self.inventory,
+                    prompt_mix=self.prompt_mix,
+                    box_dropout=self.box_dropout,
+                    pick_tail_s=self.pick_tail_s,
+                    action_lookback=1,
+                ),
+                rena_policy.SplitPrevAction(),
+            ]
         )
+        base = self.create_base_config(assets_dirs, model_config)
+        if episodes is not None and base.episodes is not None:
+            episodes &= set(base.episodes)
+        if base.norm_stats is not None and base.norm_stats["actions"].q01.ndim != 2:
+            raise ValueError(
+                f"{base.asset_id}'s action norm stats are not per step: run scripts/compute_rena_norm_stats.py"
+            )
+        delta_action_mask = _transforms.make_bool_mask(6, -1)
+        data_transforms = _transforms.Group(
+            inputs=[
+                rena_policy.AnchorOnCommand(),
+                rena_policy.RenaInputs(),
+                _transforms.DeltaActions(delta_action_mask),
+            ],
+            outputs=[_transforms.AbsoluteActions(delta_action_mask), rena_policy.RenaOutputs()],
+        )
+        return dataclasses.replace(
+            base,
+            repack_transforms=repack_transform,
+            data_transforms=data_transforms,
+            model_transforms=ModelTransformFactory()(model_config),
+            action_sequence_keys=self.action_sequence_keys,
+            episodes=base.episodes if episodes is None else sorted(episodes),
+            action_lookback=1,
+            vl_datasets=self.vl_datasets,
+            vl_share=self.vl_share,
+            vl_weights=self.vl_weights,
+            vl_overlay=self.vl_overlay if targets else 0.0,
+        )
+
+
+def rena_split(labels_path: pathlib.Path | str) -> dict[str, set[int]]:
+    """rena-autolabel's episodes split by recording: about one in twenty held out, chosen by a hash of the recording's
+    source key, so a recording stays on its side when the dataset is rewritten with others."""
+    split = {"train": set(), "holdout": set()}
+    for line in pathlib.Path(labels_path).read_text().splitlines():
+        rec = json.loads(line)
+        part = "holdout" if zlib.crc32(rec["source_key"].encode()) % 20 == 0 else "train"
+        split[part].add(rec["episode_index"])
+    return split
 
 
 @dataclasses.dataclass(frozen=True)
@@ -512,6 +629,11 @@ class TrainConfig:
     lr_schedule: _optimizer.LRScheduleConfig = dataclasses.field(default_factory=_optimizer.CosineDecaySchedule)
     optimizer: _optimizer.OptimizerConfig = dataclasses.field(default_factory=_optimizer.AdamW)
     ema_decay: float | None = 0.99
+    # Weight of the stage head's cross-entropy (pi0.Pi0.compute_loss_and_stage) added to the flow loss; 0 trains
+    # without it, and with it every batch needs observation task_stage.
+    stage_loss_weight: float = 0.0
+    # Weight of the backbone's cross-entropy on target tokens against the flow loss (Pi0Config.language_targets).
+    target_loss_weight: float = 1.0
 
     # Specifies which weights should be frozen.
     freeze_filter: tyro.conf.Suppress[Filter] = dataclasses.field(default_factory=nnx.Nothing)
@@ -989,14 +1111,7 @@ _CONFIGS = [
         exp_name="debug_pi05",
         wandb_enabled=False,
     ),
-    #
-    # Rena configs.
-    #
-    TrainConfig(
-        name="pi05_rena_tor_cotrain_grounding",
-        model=pi0_config.Pi0Config(pi05=True, action_horizon=50, num_stage_classes=7, discrete_state_input=True),
-        data=LeRobotRenaDataConfig(assets=AssetsConfig(asset_id="rena/rena_autolabel_v4_interp")),
-    ),
+    *rena_config.get_rena_configs(),
     # RoboArena & PolaRiS configs.
     *roboarena_config.get_roboarena_configs(),
     *polaris_config.get_polaris_configs(),
