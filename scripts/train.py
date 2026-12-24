@@ -359,6 +359,7 @@ def main(config: _config.TrainConfig):
             wandb.log(reduced_info, step=step)
             infos = []
         if holdout is not None and (step % config.holdout_interval == 0 or step == config.num_train_steps - 1):
+            jax.block_until_ready(train_state)
             scoring_start = time.monotonic()
             with sharding.set_mesh(mesh):
                 report = holdout.report(holdout.predict(functools.partial(pholdout_step, train_state)))
