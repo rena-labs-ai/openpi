@@ -25,6 +25,7 @@ import openpi.shared.nnx_utils as nnx_utils
 import openpi.training.checkpoints as _checkpoints
 import openpi.training.config as _config
 import openpi.training.data_loader as _data_loader
+import openpi.training.holdout as _holdout
 import openpi.training.optimizer as _optimizer
 import openpi.training.sharding as sharding
 import openpi.training.utils as training_utils
@@ -227,6 +228,24 @@ def target_ce_of(nll: at.Array, target_mask: at.Array, keep: at.Array) -> at.Arr
     return jnp.where(jnp.any(target_mask & keep[:, None]), _pi0.target_ce(nll, target_mask, keep), jnp.nan)
 
 
+def holdout_step(state: training_utils.TrainState, rng: at.KeyArrayLike, batch: dict) -> at.Array:
+    model = nnx.merge(state.model_def, state.params if state.ema_params is None else state.ema_params)
+    model.eval()
+    return model.sample_actions(rng, _model.Observation.from_dict(batch), num_steps=10)
+
+
+def holdout_scores(report: dict) -> dict:
+    summary = report["all"]
+    scores = {
+        f"holdout/{k}": summary[k] for k in ("joint_mae", "gripper_mae", "gripper_event_recall", "gripper_false_switch")
+    }
+    scores |= {f"holdout/joint_mae_j{j}": v for j, v in enumerate(summary["joint_mae_per_joint"])}
+    scores |= {f"holdout/joint_mae_{kind}": s["joint_mae"] for kind, s in report["by_prompt"].items()}
+    by_step = wandb.Table(columns=["chunk_step", "joint_mae"], data=list(enumerate(summary["joint_mae_by_step"])))
+    scores["holdout/joint_mae_by_step"] = wandb.plot.line(by_step, "chunk_step", "joint_mae")
+    return scores
+
+
 def main(config: _config.TrainConfig):
     init_logging()
     logging.info(f"Running on: {platform.node()}")
@@ -264,6 +283,19 @@ def main(config: _config.TrainConfig):
     batch = next(data_iter)
     logging.info(f"Initialized data loader:\n{training_utils.array_tree_to_info(batch)}")
 
+    holdout = None
+    if config.holdout_interval:
+        holdout = _holdout.load(
+            config,
+            data_loader.data_config().norm_stats,
+            batch_size=config.batch_size,
+            max_frames=config.holdout_frames,
+        )
+        if holdout is None:
+            logging.warning(f"holdout: fewer frames than one batch of {config.batch_size}, not scored")
+        else:
+            logging.info(f"holdout: {len(holdout.want)} frames, scored every {config.holdout_interval} steps")
+
     # Log images from first batch to sanity check, in the canonical IMAGE_KEYS
     # order the model consumes (preprocess_observation re-keys via IMAGE_KEYS
     # before tokenization). Caption labels the panels so dict-insertion order
@@ -295,6 +327,7 @@ def main(config: _config.TrainConfig):
         out_shardings=(train_state_sharding, replicated_sharding),
         donate_argnums=(1,),
     )
+    pholdout_step = jax.jit(holdout_step, in_shardings=(train_state_sharding, replicated_sharding, data_sharding))
     lr_schedule = config.lr_schedule.create()
 
     start_step = int(train_state.step)
@@ -325,6 +358,17 @@ def main(config: _config.TrainConfig):
             pbar.write(f"Step {step}: {info_str}")
             wandb.log(reduced_info, step=step)
             infos = []
+        if holdout is not None and (step % config.holdout_interval == 0 or step == config.num_train_steps - 1):
+            jax.block_until_ready(train_state)
+            scoring_start = time.monotonic()
+            with sharding.set_mesh(mesh):
+                report = holdout.report(holdout.predict(functools.partial(pholdout_step, train_state)))
+            summary = report["all"]
+            pbar.write(
+                f"Step {step}: holdout joint_mae={summary['joint_mae']:.4f}, gripper_mae={summary['gripper_mae']:.4f}"
+            )
+            wandb.log(holdout_scores(report), step=step)
+            interval_start += time.monotonic() - scoring_start
         wait_start = time.monotonic()
         batch = next(data_iter)
         data_wait += time.monotonic() - wait_start

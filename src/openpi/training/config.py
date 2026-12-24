@@ -671,6 +671,11 @@ class TrainConfig:
     # If true, will enable wandb logging.
     wandb_enabled: bool = True
 
+    # Steps between scores on a rena config's holdout (training.holdout), with the weights a checkpoint would save;
+    # 0 for none. The holdout is at most holdout_frames frames, spread evenly over it.
+    holdout_interval: int = 0
+    holdout_frames: int = 512
+
     # Used to pass metadata to the policy server.
     policy_metadata: dict[str, Any] | None = None
 
