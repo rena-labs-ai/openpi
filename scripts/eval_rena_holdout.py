@@ -6,6 +6,7 @@ the commanded ones, per step of the chunk, with the checkpoint's norm stats and 
 """
 
 import json
+import math
 import pathlib
 
 import jax.numpy as jnp
@@ -43,11 +44,19 @@ def main(
         "num_steps": num_steps,
         **holdout.report(got),
     }
-    out.write_text(json.dumps(res, indent=1))
+    out.write_text(json.dumps(_nan_to_none(res), indent=1, allow_nan=False))
     a = res["all"]
     print(
         f"{a['n']} frames: joint MAE {a['joint_mae']:.4f} rad over the chunk; gripper {a['gripper_mae']:.3f} -> {out}"
     )
+
+
+def _nan_to_none(x):
+    if isinstance(x, dict):
+        return {k: _nan_to_none(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_nan_to_none(v) for v in x]
+    return None if isinstance(x, float) and math.isnan(x) else x
 
 
 if __name__ == "__main__":
