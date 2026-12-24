@@ -40,7 +40,70 @@ GROUNDING_TASKS = {"overlay": 0.04, "swap": 0.78, "detect": 0.18}
 GROUNDING_INVENTORY = "inventory_views.jsonl"
 
 
-def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
+# rena-autolabel's exclusions/v3.csv: recorded under coloured light, with a balloon in the scene, or too slow.
+EXCLUDED_RECORDINGS = (
+    "01M2QZ4AFHE1WSSNCNH3RN3H69/renav2_pnp/episode_20261023_164251",
+    "01M2QZ4AFHE1WSSNCNH3RN3H69/renav2_pnp/episode_20261023_165804",
+    "01M2QZ4AFHE1WSSNCNH3RN3H69/renav2_pnp/episode_20261023_175346",
+    "lab/renav2_pnp_10:101",
+    "lab/renav2_pnp_10:103",
+    "lab/renav2_pnp_10:106",
+    "lab/renav2_pnp_10:114",
+    "lab/renav2_pnp_10:116",
+    "lab/renav2_pnp_10:118",
+    "lab/renav2_pnp_10:119",
+    "lab/renav2_pnp_10:123",
+    "lab/renav2_pnp_10:124",
+    "lab/renav2_pnp_10:126",
+    "lab/renav2_pnp_10:135",
+    "lab/renav2_pnp_10:137",
+    "lab/renav2_pnp_10:139",
+    "lab/renav2_pnp_10:145",
+    "lab/renav2_pnp_10:146",
+    "lab/renav2_pnp_10:149",
+    "lab/renav2_pnp_10:150",
+    "lab/renav2_pnp_10:152",
+    "lab/renav2_pnp_10:153",
+    "lab/renav2_pnp_10:157",
+    "lab/renav2_pnp_10:158",
+    "lab/renav2_pnp_10:159",
+    "lab/renav2_pnp_10:160",
+    "lab/renav2_pnp_10:161",
+    "lab/renav2_pnp_10:164",
+    "lab/renav2_pnp_10:23",
+    "lab/renav2_pnp_10:26",
+    "lab/renav2_pnp_10:28",
+    "lab/renav2_pnp_10:33",
+    "lab/renav2_pnp_10:42",
+    "lab/renav2_pnp_10:43",
+    "lab/renav2_pnp_10:46",
+    "lab/renav2_pnp_10:51",
+    "lab/renav2_pnp_10:53",
+    "lab/renav2_pnp_10:70",
+    "lab/renav2_pnp_11:18",
+    "lab/renav2_pnp_11:19",
+    "lab/renav2_pnp_11:20",
+    "lab/renav2_pnp_11:21",
+    "lab/renav2_pnp_11:23",
+    "lab/renav2_pnp_11:6",
+    "lab/renav2_pnp_2:230",
+    "lab/renav2_pnp_2:239",
+    "lab/renav2_pnp_2:240",
+    "lab/renav2_pnp_2:241",
+    "lab/renav2_pnp_2:242",
+    "lab/renav2_pnp_2:243",
+    "lab/renav2_pnp_2:251",
+    "lab/renav2_pnp_2:254",
+)
+
+
+def _rena_grounding(
+    name: str,
+    *,
+    lora: bool = False,
+    repo_ids: tuple[str, ...] = ("rena/rena_autolabel_v6_interp",),
+    asset_id: str = "rena/rena_autolabel_v6_interp",
+) -> "TrainConfig":
     """Fine-tuning of pi0.5 on rena-autolabel's dataset with the stage head as rena-training trains it, co-trained for
     grounding: the backbone also learns the frames' annotations and the vision-language datasets' answers while the
     flow loss trains it too, at TRI's weight. The state is in the prompt, left out of a fifth of training prompts;
@@ -53,13 +116,14 @@ def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
     by PANTHEON_WEIGHTS, a quarter its subtask set and three quarters its dense boxes), RoboRefIt and our dense boxes on
     all three cameras (vl/dense_rena_mv) 20% each, RoboPoint objects and RefCOCO 10% each.
 
-    The dataset is rena_autolabel_v6_interp. A pick-and-place recording's pick prompt is as production's pick
-    episodes train it, running a second past pick done with its action chunks held there. 41k steps are an epoch:
-    1,163,834 training frames and their tenth of VL samples, 32 a batch.
+    A pick-and-place recording's pick prompt is as production's pick episodes train it, running a second past pick
+    done with its action chunks held there. On v6, 41k steps are an epoch: 1,163,834 training frames and their tenth of
+    VL samples, 32 a batch.
 
     lora: the Gemma backbone trains through rank-32 LoRA at ten times the learning rate, the vision encoder, action
     expert and heads in full."""
     # Import here to avoid circular imports.
+    from openpi.training.config import AssetsConfig
     from openpi.training.config import DataConfig
     from openpi.training.config import LeRobotRenaDataConfig
     from openpi.training.config import TrainConfig
@@ -84,7 +148,9 @@ def _rena_grounding(name: str, *, lora: bool = False) -> "TrainConfig":
         model=model,
         freeze_filter=model.get_freeze_filter() if lora else nnx.Nothing(),
         data=LeRobotRenaDataConfig(
-            repo_id="rena/rena_autolabel_v6_interp",
+            repo_ids=repo_ids,
+            exclude_source_keys=EXCLUDED_RECORDINGS,
+            assets=AssetsConfig(asset_id=asset_id),
             base_config=DataConfig(prompt_from_task=True),
             state_dropout=0.2,
             vl_datasets=tuple(vl),
@@ -116,4 +182,6 @@ def get_rena_configs():
     return [
         _rena_grounding("pi05_rena_cotrain_grounding_mv_picktail_v6"),
         _rena_grounding("pi05_rena_cotrain_grounding_mv_picktail_v6_lora", lora=True),
+        _rena_grounding("pi05_rena_grounding_ch", repo_ids=(), asset_id="rena_ch"),
+        _rena_grounding("pi05_rena_grounding_ch_lora", lora=True, repo_ids=(), asset_id="rena_ch"),
     ]

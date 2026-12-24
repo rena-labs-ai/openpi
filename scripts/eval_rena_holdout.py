@@ -3,8 +3,11 @@ the commanded ones, per step of the chunk, with the checkpoint's norm stats and 
 
     uv run scripts/eval_rena_holdout.py --config-name pi05_rena_cotrain_grounding_mv_picktail_v6 \
         --checkpoint checkpoints/pi05_rena_cotrain_grounding_mv_picktail_v6/run/40999 --out run.json
+
+A _ch config names its repos: --repo-ids deployment/r1_ch lab/a_ch.
 """
 
+import dataclasses
 import json
 import math
 import pathlib
@@ -27,8 +30,11 @@ def main(
     seed: int = 0,
     batch_size: int = 32,
     num_steps: int = 10,
+    repo_ids: tuple[str, ...] = (),
 ) -> None:
     config = _config.get_config(config_name)
+    if repo_ids:
+        config = dataclasses.replace(config, data=dataclasses.replace(config.data, repo_ids=repo_ids))
     asset_id = config.data.create(config.assets_dirs, config.model).asset_id
     norm_stats = _checkpoints.load_norm_stats(checkpoint / "assets", asset_id)
     holdout = _holdout.load(config, norm_stats, batch_size=batch_size, max_frames=max_frames, seed=seed)

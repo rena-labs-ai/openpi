@@ -82,17 +82,23 @@ def load(
     """Evenly spread frames of the config's holdout, at most max_frames, in whole batches; None when it has fewer
     frames than one batch."""
     data_config = config.data.create(config.assets_dirs, config.model)
-    prompter = next(
-        (t for t in data_config.repack_transforms.inputs if isinstance(t, rena_policy.AutolabelPrompt)), None
+    prompts = next((t for t in data_config.repack_transforms.inputs if isinstance(t, rena_policy.RepoPrompts)), None)
+    if prompts is None:
+        raise ValueError(f"{config.name}: holdout scoring needs a rena data config (RepoPrompts)")
+    labels = {repo: pathlib.Path(prompter.labels_path) for repo, prompter in prompts.prompts.items()}
+    data_config = dataclasses.replace(
+        data_config,
+        repo_episodes={repo: sorted(config.data.split(path)["holdout"]) for repo, path in labels.items()},
     )
-    if prompter is None:
-        raise ValueError(f"{config.name}: holdout scoring needs a rena data config (AutolabelPrompt)")
-    labels = pathlib.Path(prompter.labels_path)
-    data_config = dataclasses.replace(data_config, episodes=sorted(_config.rena_split(labels)["holdout"]))
-    eval_prompter = dataclasses.replace(
-        prompter, seed=seed, state_dropout=0.0, tasks={}, pick_tail_s=0.0, prompt_mix=None, box_dropout={}
+    eval_prompts = rena_policy.RepoPrompts(
+        {
+            repo: dataclasses.replace(
+                prompter, seed=seed, state_dropout=0.0, tasks={}, pick_tail_s=0.0, prompt_mix=None, box_dropout={}
+            )
+            for repo, prompter in prompts.prompts.items()
+        }
     )
-    repack = _transforms.compose([eval_prompter if t is prompter else t for t in data_config.repack_transforms.inputs])
+    repack = _transforms.compose([eval_prompts if t is prompts else t for t in data_config.repack_transforms.inputs])
     inputs = _transforms.compose(
         [
             *data_config.data_transforms.inputs,
@@ -107,7 +113,10 @@ def load(
             *data_config.data_transforms.outputs,
         ]
     )
-    records = {(rec := json.loads(line))["episode_index"]: rec for line in labels.read_text().splitlines()}
+    records = {
+        repo: {(rec := json.loads(line))["episode_index"]: rec for line in path.read_text().splitlines()}
+        for repo, path in labels.items()
+    }
     dataset = _data_loader.create_torch_dataset(data_config, config.model.action_horizon, config.model)
     n = len(dataset) if max_frames is None else min(len(dataset), max_frames)
     n -= n % batch_size
@@ -118,9 +127,10 @@ def load(
         raw = dataset[int(i)]
         # copied before the inputs run: DeltaActions subtracts in place, on memory np.asarray shares with the tensor
         want.append(np.array(raw["action"], dtype=np.float32)[data_config.action_lookback :])
+        repo = raw["repo_id"]
+        datasets.append(records[repo][int(raw["episode_index"])]["dataset"])
         prompted = repack(dict(raw))
         kinds.append("boxes" if prompted["target_boxes"] else "text")
-        datasets.append(records[int(raw["episode_index"])]["dataset"])
         samples.append(inputs(prompted))
     batches = [jax.tree.map(lambda *x: np.stack(x), *samples[s : s + batch_size]) for s in range(0, n, batch_size)]
     return Holdout(batches, np.stack(want), kinds, datasets, outputs)

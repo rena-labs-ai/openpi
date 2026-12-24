@@ -371,6 +371,15 @@ class AutolabelPrompt(transforms.DataTransformFn):
         return {}
 
 
+@dataclasses.dataclass(frozen=True)
+class RepoPrompts(transforms.DataTransformFn):
+    prompts: Mapping[str, AutolabelPrompt]
+
+    def __call__(self, data: dict) -> dict:
+        data = dict(data)
+        return self.prompts[data.pop("repo_id")](data)
+
+
 def _held_after(actions: np.ndarray, first: int, last: int) -> np.ndarray:
     """The action sequence starting at frame ``first``, its steps after frame ``last`` repeating that frame's."""
     actions = np.array(actions)
